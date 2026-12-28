@@ -68,10 +68,23 @@ internal object YtmParsers {
         return seconds * 1000L
     }
 
+    /**
+     * The next-page continuation token from a browse/search/next response, preferring
+     * `nextContinuationData.continuation` over `continuationCommand.token` (B1). Also understands
+     * the `appendContinuationItemsAction` / `reloadContinuationItemsCommand` wrappers.
+     */
     fun extractContinuation(sectionList: JsonObject?): String? {
         if (sectionList == null) return null
         sectionList.arr("continuations")?.firstOrNull()?.asObj()
             ?.obj("nextContinuationData")?.str("continuation")
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return it }
+        sectionList.obj("appendContinuationItemsAction")?.arr("continuations")
+            ?.firstOrNull()?.asObj()?.obj("nextContinuationData")?.str("continuation")
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return it }
+        sectionList.obj("reloadContinuationItemsCommand")?.arr("continuations")
+            ?.firstOrNull()?.asObj()?.obj("nextContinuationData")?.str("continuation")
             ?.takeIf { it.isNotBlank() }
             ?.let { return it }
         sectionList.arr("contents")?.lastOrNull()?.asObj()
@@ -730,6 +743,32 @@ internal object YtmParsers {
         return null
     }
 
+    /** Formats YouTube served ciphered (signatureCipher/cipher, no plain url) — B5 diagnostics. */
+    fun countCipheredFormats(playerRoot: JsonObject): Int {
+        val streaming = playerRoot.obj("streamingData") ?: return 0
+        var count = 0
+        for (key in listOf("adaptiveFormats", "formats")) {
+            streaming.arr(key)?.forEach { el ->
+                val f = el.asObj() ?: return@forEach
+                val hasUrl = !f.str("url").isNullOrBlank()
+                val isCiphered = !f.str("signatureCipher").isNullOrBlank() ||
+                    !f.str("cipher").isNullOrBlank()
+                if (!hasUrl && isCiphered) count++
+            }
+        }
+        return count
+    }
+
+    /**
+     * Stream URL lifetime in ms, from `streamingData.expiresInSeconds` (B4). YouTube sends it as
+     * a string on some clients ("21540"), a number on others.
+     */
+    fun parseStreamExpiryMs(playerRoot: JsonObject): Long? {
+        val seconds = playerRoot.obj("streamingData")?.str("expiresInSeconds")?.toLongOrNull()
+            ?: return null
+        return if (seconds > 0) seconds * 1000L else null
+    }
+
     fun extractAudioFormats(playerRoot: JsonObject, userAgent: String): List<YtmAudioFormat> {
         val streaming = playerRoot.obj("streamingData") ?: return emptyList()
         val rawFormats = buildList {
@@ -823,6 +862,8 @@ internal object YtmParsers {
         playerRoot: JsonObject,
         audioFormats: List<YtmAudioFormat>,
         videoFormats: List<YtmVideoFormat>,
+        resolvedAtMs: Long? = null,
+        expiresAtMs: Long? = null,
     ): Track {
         val vd = playerRoot.obj("videoDetails")
         val title = vd?.str("title")?.takeIf { it.isNotBlank() } ?: fallback.title
@@ -843,11 +884,14 @@ internal object YtmParsers {
                 mimeType = fmt.mimeType,
                 bitrate = fmt.bitrate,
                 sampleRate = fmt.sampleRate,
-                extras = mapOf(
-                    "url" to fmt.url,
-                    "ua" to fmt.userAgent,
-                    "mime" to fmt.mimeType,
-                ),
+                extras = buildMap {
+                    put("url", fmt.url)
+                    put("ua", fmt.userAgent)
+                    put("mime", fmt.mimeType)
+                    // B4: let stream {} detect expired googlevideo URLs and re-resolve.
+                    resolvedAtMs?.let { put("fetchedAtMs", it.toString()) }
+                    expiresAtMs?.let { put("expiresAtMs", it.toString()) }
+                },
             )
         }
         val bestAudio = audioFormats.firstOrNull { it.mimeType.contains("webm", ignoreCase = true) }
@@ -861,6 +905,8 @@ internal object YtmParsers {
                 put("url", fmt.url)
                 put("ua", fmt.userAgent)
                 put("mime", fmt.mimeType)
+                resolvedAtMs?.let { put("fetchedAtMs", it.toString()) }
+                expiresAtMs?.let { put("expiresAtMs", it.toString()) }
                 if (isMerged && bestAudio != null) {
                     put("mode", "merged")
                     put("audioUrl", bestAudio.url)
