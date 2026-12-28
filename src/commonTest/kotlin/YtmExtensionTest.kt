@@ -73,6 +73,84 @@ class YtmExtensionTest {
         assertEquals(3_725_000L, YtmParsers.parseDurationMs("1:02:05"))
         assertNull(YtmParsers.parseDurationMs(null))
         assertNull(YtmParsers.parseDurationMs("Live"))
+        // C8: bare numbers and dates are not durations.
+        assertNull(YtmParsers.parseDurationMs("2024"))
+        assertNull(YtmParsers.parseDurationMs("42"))
+        assertNull(YtmParsers.parseDurationMs("2:"))
+    }
+
+    @Test
+    fun c8FixedColumnNonDurationFallsBackToSubtitleRuns() {
+        val json = Json.parseToJsonElement(
+            """
+            {
+              "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": {
+                    "text": { "runs": [ { "text": "Song Title" } ] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": {
+                    "text": { "runs": [
+                      { "text": "Artist" },
+                      { "text": " • " },
+                      { "text": "4:07" }
+                    ] } } }
+              ],
+              "playlistItemData": { "videoId": "abc123" },
+              "fixedColumns": [
+                { "musicResponsiveListItemFixedColumnRenderer": {
+                    "text": { "runs": [ { "text": "Nov 12, 2024" } ] } } }
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val item = YtmParsers.parseResponsiveItem(json)
+        val parsed = assertIs<dev.brahmkshatriya.echo.models.Track>(item)
+        assertEquals(247_000L, parsed.durationMs)
+    }
+
+    @Test
+    fun c2NormalizePlaylistBrowseIdDoesNotDoublePrefix() {
+        assertEquals("PLabc", normalizePlaylistBrowseId("PLabc"))
+        assertEquals("VLPLabc", normalizePlaylistBrowseId("VLPLabc"))
+        assertEquals("RDfoo", normalizePlaylistBrowseId("RDfoo"))
+        assertEquals("MPREb_xyz", normalizePlaylistBrowseId("MPREb_xyz"))
+        assertEquals("VLbare", normalizePlaylistBrowseId("bare"))
+    }
+
+    @Test
+    fun c6AudioFormatsKeepAacAsFallbackAndPreferWebm() {
+        val json = Json.parseToJsonElement(
+            """
+            {
+              "streamingData": {
+                "adaptiveFormats": [
+                  {
+                    "itag": 140,
+                    "url": "https://example.com/aac",
+                    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                    "averageBitrate": 128000,
+                    "audioSampleRate": 44100
+                  },
+                  {
+                    "itag": 251,
+                    "url": "https://example.com/opus",
+                    "mimeType": "audio/webm; codecs=\"opus\"",
+                    "averageBitrate": 96000,
+                    "audioSampleRate": 48000
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+
+        val formats = YtmParsers.extractAudioFormats(json, "test-ua")
+        assertEquals(2, formats.size)
+        // webm/opus preferred but AAC retained as fallback (C6)
+        assertEquals(251, formats.first().itag)
+        assertEquals(140, formats.last().itag)
+        assertEquals("OPUS", YtmParsers.codecLabel(formats.first().rawMimeType))
+        assertEquals("AAC", YtmParsers.codecLabel(formats.last().rawMimeType))
     }
 
     @Test

@@ -1,5 +1,7 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
+import dev.brahmkshatriya.echo.models.EchoError
+import dev.brahmkshatriya.echo.models.asException
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -128,6 +130,11 @@ internal class InnerTubeClient(
     var gl: String = "US"
     var hl: String = "en"
 
+    // Profile that produced the last successful resolveMediaFormats result (used to
+    // rebuild cached resolutions with the right stream User-Agent).
+    var lastPlayerProfile: YtmClientProfile? = null
+        private set
+
     val isAuthenticated: Boolean
         get() = !cookie.isNullOrBlank() && !sapisid.isNullOrBlank()
 
@@ -189,7 +196,7 @@ internal class InnerTubeClient(
                 append("&type=next")
             }
         }
-        val responseText = http.post(url) {
+        val response = http.post(url) {
             contentType(ContentType.Application.Json)
             header("User-Agent", profile.userAgent)
             header("Origin", YtmClients.ORIGIN)
@@ -208,9 +215,26 @@ internal class InnerTubeClient(
                 header("X-Goog-Visitor-Id", it)
             }
             setBody(json.encodeToString(JsonObject.serializer(), body))
-        }.bodyAsText()
+        }
+        // PLAN C3: an expired/revoked cookie shows up as 401/403; surface it as a
+        // re-auth prompt instead of an opaque network failure.
+        val statusCode = response.status.value
+        if (isAuthenticated && (statusCode == 401 || statusCode == 403)) {
+            throw EchoError.LoginRequired.asException(
+                "YouTube Music rejected the session (HTTP $statusCode); please sign in again",
+            )
+        }
+        val responseText = response.bodyAsText()
 
         val root = json.parseToJsonElement(responseText).jsonObject
+        if (isAuthenticated) {
+            val playabilityStatus = root.obj("playabilityStatus")?.str("status")
+            if (playabilityStatus == "LOGIN_REQUIRED" || playabilityStatus == "SIGN_IN_REQUIRED") {
+                throw EchoError.LoginRequired.asException(
+                    "YouTube Music requires a valid sign-in for this request; please sign in again",
+                )
+            }
+        }
         if (visitorData.isNullOrBlank()) {
             root.obj("responseContext")?.str("visitorData")?.takeIf { it.isNotBlank() }?.let {
                 visitorData = it
@@ -305,6 +329,7 @@ internal class InnerTubeClient(
             val audio = YtmParsers.extractAudioFormats(res, profile.userAgent)
             val video = YtmParsers.extractVideoFormats(res, profile.userAgent)
             if (audio.isNotEmpty() || video.isNotEmpty()) {
+                lastPlayerProfile = profile
                 return YtmResolvedMedia(res, audio, video)
             }
         }
@@ -337,6 +362,8 @@ internal data class YtmAudioFormat(
     val sampleRate: Int?,
     val contentLength: Long?,
     val userAgent: String,
+    // PLAN C6: raw mimeType keeps the codecs= parameter for accurate labelling.
+    val rawMimeType: String = mimeType,
 )
 
 internal data class YtmVideoFormat(
@@ -349,6 +376,7 @@ internal data class YtmVideoFormat(
     val qualityLabel: String?,
     val isMuxed: Boolean,
     val userAgent: String,
+    val rawMimeType: String = mimeType,
 )
 
 internal data class YtmResolvedMedia(

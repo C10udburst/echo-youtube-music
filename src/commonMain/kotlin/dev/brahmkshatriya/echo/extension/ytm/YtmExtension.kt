@@ -1,6 +1,8 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
 import dev.brahmkshatriya.echo.Extension
+import dev.brahmkshatriya.echo.dsl.EchoCredentials
+import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.dsl.extension
 import dev.brahmkshatriya.echo.models.Account
 import dev.brahmkshatriya.echo.models.AuthResult
@@ -12,6 +14,7 @@ import dev.brahmkshatriya.echo.models.StandardFeedItem
 import dev.brahmkshatriya.echo.models.StreamMedia
 import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Tab
+import dev.brahmkshatriya.echo.models.QuickSearchItem
 import dev.brahmkshatriya.echo.models.WebProfile
 import dev.brahmkshatriya.echo.models.album
 import dev.brahmkshatriya.echo.models.artist
@@ -21,6 +24,21 @@ import dev.brahmkshatriya.echo.models.radio
 import dev.brahmkshatriya.echo.models.toFeedPage
 import dev.brahmkshatriya.echo.models.toStreamMedia
 import dev.brahmkshatriya.echo.models.track
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
+
+private const val TTL_HOME_MS = 15 * 60 * 1000L
+private const val TTL_SEARCH_MS = 5 * 60 * 1000L
+private const val TTL_BROWSE_MS = 15 * 60 * 1000L
+private const val TTL_LIBRARY_MS = 10 * 60 * 1000L
+private const val TTL_PLAYER_MS = 10 * 60 * 1000L
+private const val TTL_LYRICS_MS = 24 * 60 * 60 * 1000L
+private const val SESSION_CHECK_INTERVAL_MS = 5 * 60 * 1000L
 
 private object YtmSearchParams {
     const val SONGS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
@@ -36,6 +54,12 @@ val ytmExtension = extension {
     val creds = credentials
     // Capture the logger: @DslMarker scopes inside auth {} hide the outer EchoScope.log.
     val logger = log
+    // PLAN C7/C9: capture storage-backed helpers up front; nested DSL scopes may
+    // shadow the outer EchoScope properties the same way they hide `log`.
+    val cache = YtmResponseCache(storage)
+    val suggestionPrefs = YtmSuggestionPrefs(storage)
+    val cacheJson = Json { ignoreUnknownKeys = true }
+    var lastSessionCheckMs = 0L
 
     onStart {
         val savedCookie = runCatching { credentials.get("ytm_cookie") }.getOrNull()
@@ -66,11 +90,16 @@ val ytmExtension = extension {
             initialUrl = "https://accounts.google.com/ServiceLogin?continue=https://music.youtube.com",
         ) {
             profile = WebProfile.Persistent("ytm-session")
-            stopUrlPattern = "^https://music\\.youtube\\.com(/|\\?|$)"
+            // PLAN C4: Google's flow may land on any YouTube domain after sign-in
+            // (music., www., m., or bare), so stop on any of them, not just music.
+            stopUrlPattern = "^https://(?:[\\w-]+\\.)*youtube\\.com(/|\\?|$)"
             captureCookieUrls = listOf(
                 "https://music.youtube.com",
                 "https://www.youtube.com",
                 "https://youtube.com",
+                "https://accounts.google.com",
+                "https://myaccount.google.com",
+                "https://google.com",
             )
             onComplete { result ->
                 val merged = linkedMapOf<String, String>()
@@ -143,7 +172,9 @@ val ytmExtension = extension {
                 val root = if (cursor != null) {
                     api.browse(continuation = cursor)
                 } else {
-                    api.browse(browseId = browseId, params = params)
+                    cachedJsonObject(cache, cacheJson, "home:$browseId:${params.orEmpty()}", TTL_HOME_MS, api.isAuthenticated) {
+                        api.browse(browseId = browseId, params = params)
+                    }
                 }
                 YtmParsers.parseHomePage(root, isFirstPage = tab == null && cursor == null)
             }
@@ -163,14 +194,27 @@ val ytmExtension = extension {
                 Tab("moods", "Moods & Genres", mapOf("browseId" to "FEmusic_moods_and_genres")),
             )
             page { tab, cursor ->
+                // PLAN C10: friendly sign-in prompt instead of a raw error for guests.
                 if (!api.isAuthenticated) {
-                    throw EchoError.LoginRequired.asException("Sign in to view your YouTube Music library")
+                    throw EchoError.LoginRequired.asException(
+                        "Sign in to YouTube Music to see your library, liked songs, and playlists.",
+                    )
+                }
+                // PLAN C3: if the cookie no longer maps to an account, clear it so
+                // the next action offers a fresh sign-in (throttled to one probe).
+                @OptIn(ExperimentalTime::class)
+                val nowMs = Clock.System.now().toEpochMilliseconds()
+                if (nowMs - lastSessionCheckMs > SESSION_CHECK_INTERVAL_MS) {
+                    lastSessionCheckMs = nowMs
+                    verifyYtmSession(api, creds, logger)
                 }
                 val browseId = tab?.extras?.get("browseId") ?: "FEmusic_liked_playlists"
                 val root = if (cursor != null) {
                     api.browse(continuation = cursor)
                 } else {
-                    api.browse(browseId = browseId)
+                    cachedJsonObject(cache, cacheJson, "library:$browseId", TTL_LIBRARY_MS, true) {
+                        api.browse(browseId = browseId)
+                    }
                 }
                 YtmParsers.parseHomePage(root, isFirstPage = false)
             }
@@ -182,7 +226,13 @@ val ytmExtension = extension {
             load { query ->
                 if (query.isBlank()) return@load emptyList()
                 val root = api.searchSuggestions(query)
-                YtmParsers.parseSearchSuggestions(root)
+                // PLAN C9: hide history suggestions the user has deleted client-side.
+                suggestionPrefs.filter(YtmParsers.parseSearchSuggestions(root))
+            }
+            delete { item ->
+                if (item is QuickSearchItem.Query) {
+                    suggestionPrefs.add(item.query)
+                }
             }
         }
         feed { query ->
@@ -198,7 +248,10 @@ val ytmExtension = extension {
                 val root = if (cursor != null) {
                     api.search(continuation = cursor)
                 } else {
-                    api.search(query = query, params = tab?.extras?.get("params"))
+                    val params = tab?.extras?.get("params").orEmpty()
+                    cachedJsonObject(cache, cacheJson, "search:$query:$params", TTL_SEARCH_MS, api.isAuthenticated) {
+                        api.search(query = query, params = tab?.extras?.get("params"))
+                    }
                 }
                 YtmParsers.parseSearchPage(root)
             }
@@ -209,11 +262,20 @@ val ytmExtension = extension {
         feed { ref ->
             page { _, cursor ->
                 val browseId = ref.extras["browseId"] ?: ref.id
+                // PLAN C10: library/personalized browse ids only work signed in;
+                // explain that instead of failing with a raw parse/network error.
+                if (browseId.isLibraryScoped() && !api.isAuthenticated) {
+                    throw EchoError.LoginRequired.asException(
+                        "Sign in to YouTube Music to view \"${ref.title ?: browseId}\".",
+                    )
+                }
                 val params = ref.extras["params"]
                 val root = if (cursor != null) {
                     api.browse(continuation = cursor)
                 } else {
-                    api.browse(browseId = browseId, params = params)
+                    cachedJsonObject(cache, cacheJson, "feed:$browseId:${params.orEmpty()}", TTL_BROWSE_MS, api.isAuthenticated) {
+                        api.browse(browseId = browseId, params = params)
+                    }
                 }
                 YtmParsers.parseHomePage(root, isFirstPage = false)
             }
@@ -222,7 +284,7 @@ val ytmExtension = extension {
 
     tracks {
         load { partial ->
-            val resolved = api.resolveMediaFormats(partial.id)
+            val resolved = resolveMediaFormatsCached(api, cache, cacheJson, partial.id, TTL_PLAYER_MS)
                 ?: throw EchoError.Network(message = "Failed to load track ${partial.id}").asException()
             if (resolved.audioFormats.isEmpty() && resolved.videoFormats.isEmpty()) {
                 val reason = resolved.playerRoot.obj("playabilityStatus")?.str("reason")
@@ -368,14 +430,18 @@ val ytmExtension = extension {
 
     albums {
         load { partial ->
-            val root = api.browse(browseId = partial.id)
+            val root = cachedJsonObject(cache, cacheJson, "album:${partial.id}", TTL_BROWSE_MS, api.isAuthenticated) {
+                api.browse(browseId = partial.id)
+            }
             YtmParsers.parseAlbumHeader(partial.id, root, partial.title)
         }
         tracks { a, cursor ->
             val root = if (cursor != null) {
                 api.browse(continuation = cursor)
             } else {
-                api.browse(browseId = a.id)
+                cachedJsonObject(cache, cacheJson, "album-tracks:${a.id}", TTL_BROWSE_MS, api.isAuthenticated) {
+                    api.browse(browseId = a.id)
+                }
             }
             YtmParsers.parseListTracks(root, parentAlbum = a)
         }
@@ -383,7 +449,9 @@ val ytmExtension = extension {
 
     artists {
         load { partial ->
-            val root = api.browse(browseId = partial.id)
+            val root = cachedJsonObject(cache, cacheJson, "artist:${partial.id}", TTL_BROWSE_MS, api.isAuthenticated) {
+                api.browse(browseId = partial.id)
+            }
             YtmParsers.parseArtistHeader(partial.id, root, partial.name)
         }
         feed { ar ->
@@ -391,7 +459,9 @@ val ytmExtension = extension {
                 val root = if (cursor != null) {
                     api.browse(continuation = cursor)
                 } else {
-                    api.browse(browseId = ar.id)
+                    cachedJsonObject(cache, cacheJson, "artist-feed:${ar.id}", TTL_BROWSE_MS, api.isAuthenticated) {
+                        api.browse(browseId = ar.id)
+                    }
                 }
                 YtmParsers.parseArtistFeed(root)
             }
@@ -401,14 +471,19 @@ val ytmExtension = extension {
     playlists {
         load { partial ->
             val browseId = normalizePlaylistBrowseId(partial.id)
-            val root = api.browse(browseId = browseId)
+            val root = cachedJsonObject(cache, cacheJson, "playlist:$browseId", TTL_BROWSE_MS, api.isAuthenticated) {
+                api.browse(browseId = browseId)
+            }
             YtmParsers.parsePlaylistHeader(partial.id, root, partial.title)
         }
         tracks { pl, cursor ->
             val root = if (cursor != null) {
                 api.browse(continuation = cursor)
             } else {
-                api.browse(browseId = normalizePlaylistBrowseId(pl.id))
+                val browseId = normalizePlaylistBrowseId(pl.id)
+                cachedJsonObject(cache, cacheJson, "playlist-tracks:$browseId", TTL_BROWSE_MS, api.isAuthenticated) {
+                    api.browse(browseId = browseId)
+                }
             }
             YtmParsers.parseListTracks(root)
         }
@@ -445,9 +520,18 @@ val ytmExtension = extension {
 
     lyrics {
         forTrack { t, _ ->
-            val nextRoot = api.next(videoId = t.id)
-            val lyricsBrowseId = YtmParsers.extractLyricsBrowseId(nextRoot)
-                ?: return@forTrack emptyList<Lyrics>().toFeedPage()
+            // PLAN C5: cache the lyrics-tab lookup (including "no lyrics" results)
+            // so reopening lyrics does not trigger a full next() request each time.
+            val cacheKey = "lyrics-id:${t.id}"
+            val cached = cache.get(cacheKey, TTL_LYRICS_MS)
+            val lyricsBrowseId: String? = if (cached != null) {
+                cached.takeIf { it.isNotEmpty() && it != "none" }
+            } else {
+                val found = YtmParsers.extractLyricsBrowseId(api.next(videoId = t.id))
+                cache.put(cacheKey, found ?: "none")
+                found
+            }
+            if (lyricsBrowseId == null) return@forTrack emptyList<Lyrics>().toFeedPage()
             listOf(
                 Lyrics(
                     id = lyricsBrowseId,
@@ -457,15 +541,20 @@ val ytmExtension = extension {
             ).toFeedPage()
         }
         load { lyr ->
-            // Only IOS_MUSIC returns time-synced lyrics (timedLyricsModel); fall back to plain WEB_REMIX lyrics.
+            // Only IOS_MUSIC returns time-synced lyrics (timedLyricsModel); if that
+            // profile fails or returns nothing, plain WEB_REMIX lyrics still work (C5).
             val synced = runCatching {
-                val iosRoot = api.browse(browseId = lyr.id, profile = YtmClients.IOS_MUSIC)
+                val iosRoot = cachedJsonObject(cache, cacheJson, "lyrics-ios:${lyr.id}", TTL_LYRICS_MS, api.isAuthenticated) {
+                    api.browse(browseId = lyr.id, profile = YtmClients.IOS_MUSIC)
+                }
                 YtmParsers.extractSyncedLyrics(iosRoot)
             }.getOrNull()
             if (synced != null) {
                 return@load lyr.copy(subtitle = "YouTube Music (Synced)", content = synced)
             }
-            val browseRoot = api.browse(browseId = lyr.id)
+            val browseRoot = cachedJsonObject(cache, cacheJson, "lyrics-web:${lyr.id}", TTL_LYRICS_MS, api.isAuthenticated) {
+                api.browse(browseId = lyr.id)
+            }
             val text = YtmParsers.extractLyricsText(browseRoot)
                 ?: return@load lyr
             lyr.copy(content = Lyrics.Simple(text))
@@ -493,7 +582,14 @@ val ytmExtension = extension {
             }
             val listId = extractQueryParam(url, "list")
             if (!listId.isNullOrBlank()) {
-                return@resolve DeepLinkTarget.Media(playlist("VL$listId", listId))
+                // PLAN C2: only add the VL prefix to bare playlist ids; RD/VL/PL/
+                // MPREb ids already carry their own prefix and must pass through.
+                val playlistId = when {
+                    listId.startsWith("RD") || listId.startsWith("VL") ||
+                        listId.startsWith("PL") || listId.startsWith("MPREb_") -> listId
+                    else -> "VL$listId"
+                }
+                return@resolve DeepLinkTarget.Media(playlist(playlistId, listId))
             }
             when {
                 "/channel/" in url -> {
@@ -504,7 +600,9 @@ val ytmExtension = extension {
                     val id = url.substringAfter("/browse/").substringBefore("?").substringBefore("/")
                     when {
                         id.startsWith("MPREb_") -> DeepLinkTarget.Media(album(id, id))
-                        id.startsWith("VL") -> DeepLinkTarget.Media(playlist(id, id))
+                        // PLAN C2: pass playlist/radio ids through without re-prefixing.
+                        id.startsWith("VL") || id.startsWith("PL") || id.startsWith("RD") ->
+                            DeepLinkTarget.Media(playlist(id, id))
                         else -> null
                     }
                 }
@@ -514,8 +612,70 @@ val ytmExtension = extension {
     }
 }
 
-private fun normalizePlaylistBrowseId(id: String): String =
-    if (id.startsWith("VL") || id.startsWith("MPREb_") || id.startsWith("RD")) id else "VL$id"
+// PLAN C2: never double-prefix ids that already carry a YouTube browse prefix.
+internal fun normalizePlaylistBrowseId(id: String): String = when {
+    id.startsWith("MPREb_") || id.startsWith("RD") -> id
+    id.startsWith("VL") || id.startsWith("PL") -> id
+    else -> "VL$id"
+}
+
+// PLAN C10: browse ids that only work for a signed-in account.
+private fun String.isLibraryScoped(): Boolean =
+    startsWith("FEmusic_library") ||
+        startsWith("FEmusic_liked") ||
+        startsWith("FEmusic_subscriptions") ||
+        startsWith("FEmusic_history") ||
+        startsWith("FEmusic_mood")
+
+// PLAN C3: an empty account menu means the stored cookie no longer maps to an
+// account; clear it so the user gets a clean "sign in again" path.
+private suspend fun verifyYtmSession(
+    api: InnerTubeClient,
+    creds: EchoCredentials,
+    logger: EchoLogger,
+) {
+    val menu = runCatching { api.accountMenu() }.getOrNull() ?: return
+    if (YtmParsers.parseAccountMenu(menu) != null) return
+    logger.warn("YouTube Music account menu is empty; clearing expired cookie")
+    api.cookie = null
+    runCatching { creds.remove("ytm_cookie") }
+    throw EchoError.LoginRequired.asException(
+        "Your YouTube Music session has expired. Please sign in again.",
+    )
+}
+
+// PLAN C7: cache player resolutions per video so reloading a track does not
+// re-run the multi-client resolve; successful results only, short TTL.
+private suspend fun resolveMediaFormatsCached(
+    api: InnerTubeClient,
+    cache: YtmResponseCache,
+    json: Json,
+    videoId: String,
+    ttlMillis: Long,
+): YtmResolvedMedia? {
+    val key = "player:${Sha1.hex(videoId)}"
+    cache.get(key, ttlMillis)?.let { raw ->
+        val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        val playerRoot = root?.obj("playerRoot")
+        if (playerRoot != null) {
+            val userAgent = root.str("userAgent") ?: YtmClients.VISIONOS.userAgent
+            return YtmResolvedMedia(
+                playerRoot,
+                YtmParsers.extractAudioFormats(playerRoot, userAgent),
+                YtmParsers.extractVideoFormats(playerRoot, userAgent),
+            )
+        }
+    }
+    val resolved = api.resolveMediaFormats(videoId) ?: return null
+    if (resolved.audioFormats.isNotEmpty() || resolved.videoFormats.isNotEmpty()) {
+        val envelope = buildJsonObject {
+            put("userAgent", (api.lastPlayerProfile ?: YtmClients.VISIONOS).userAgent)
+            put("playerRoot", resolved.playerRoot)
+        }
+        cache.put(key, json.encodeToString(JsonObject.serializer(), envelope))
+    }
+    return resolved
+}
 
 /**
  * Build an RD mix id from a raw playlist id defensively: strip a single VL prefix and pass
