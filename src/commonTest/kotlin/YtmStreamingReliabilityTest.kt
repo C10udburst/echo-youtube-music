@@ -86,13 +86,13 @@ class YtmStreamingReliabilityTest {
             { "appendContinuationItemsAction": { "continuations": [ { "nextContinuationData": { "continuation": "APPEND_TOK" } } ] } }
             """.trimIndent(),
         )
-        assertEquals("APPEND_TOK", YtmParsers.extractContinuation(append))
+        assertEquals("APPEND_TOK", extractContinuation(append))
         val reload = json(
             """
             { "reloadContinuationItemsCommand": { "continuations": [ { "nextContinuationData": { "continuation": "RELOAD_TOK" } } ] } }
             """.trimIndent(),
         )
-        assertEquals("RELOAD_TOK", YtmParsers.extractContinuation(reload))
+        assertEquals("RELOAD_TOK", extractContinuation(reload))
     }
 
     @Test
@@ -155,10 +155,10 @@ class YtmStreamingReliabilityTest {
     @Test
     fun parsesStreamExpiryFromEitherJsonShape() {
         val stringShape = json("""{ "streamingData": { "expiresInSeconds": "21540" } }""")
-        assertEquals(21_540_000L, YtmParsers.parseStreamExpiryMs(stringShape))
+        assertEquals(21_540_000L, parseStreamExpiryMs(stringShape))
         val numberShape = json("""{ "streamingData": { "expiresInSeconds": 21540 } }""")
-        assertEquals(21_540_000L, YtmParsers.parseStreamExpiryMs(numberShape))
-        assertNull(YtmParsers.parseStreamExpiryMs(json("""{ "streamingData": {} }""")))
+        assertEquals(21_540_000L, parseStreamExpiryMs(numberShape))
+        assertNull(parseStreamExpiryMs(json("""{ "streamingData": {} }""")))
     }
 
     // --- B5: ciphered-format diagnostics ---
@@ -174,8 +174,8 @@ class YtmStreamingReliabilityTest {
             ] } }
             """.trimIndent(),
         )
-        assertEquals(2, YtmParsers.countCipheredFormats(root))
-        assertEquals(0, YtmParsers.countCipheredFormats(json("""{ "streamingData": {} }""")))
+        assertEquals(2, countCipheredFormats(root))
+        assertEquals(0, countCipheredFormats(json("""{ "streamingData": {} }""")))
     }
 
     // --- B7: client overrides ---
@@ -218,7 +218,7 @@ class YtmStreamingReliabilityTest {
     @Test
     fun playlistPageAheadMergesPositionalPages() = runTest(timeout = 30.seconds) {
         val firstItems = (0 until 50).map { itemJson("v$it") }
-        val firstPage = YtmParsers.parseListTracks(
+        val firstPage = parseListTracks(
             json(shelfPage(firstItems, sampleToken)),
         )
         assertEquals(50, firstPage.items.size)
@@ -234,7 +234,7 @@ class YtmStreamingReliabilityTest {
     @Test
     fun playlistPageAheadStopsOnRepeatRows() = runTest(timeout = 30.seconds) {
         val firstItems = (0 until 50).map { itemJson("v$it") }
-        val firstPage = YtmParsers.parseListTracks(json(shelfPage(firstItems, sampleToken)))
+        val firstPage = parseListTracks(json(shelfPage(firstItems, sampleToken)))
         // A built page that repeats a row from earlier means YouTube answered another position.
         val poisoned = json(shelfPage(listOf(itemJson("v0"), itemJson("v99")), "NEXT_TOKEN"))
         val result = YtmPagination.fetchPlaylistPageAhead({ poisoned }, firstPage)
@@ -246,7 +246,7 @@ class YtmStreamingReliabilityTest {
     fun playlistPageAheadIgnoresUnknownTokenShapes() = runTest(timeout = 30.seconds) {
         val firstItems = (0 until 50).map { itemJson("v$it") }
         val firstRoot = json(shelfPage(firstItems, "opaque-token"))
-        val firstPage = YtmParsers.parseListTracks(firstRoot)
+        val firstPage = parseListTracks(firstRoot)
         var called = 0
         val result = YtmPagination.fetchPlaylistPageAhead({ called++; firstRoot }, firstPage)
         assertEquals(0, called)

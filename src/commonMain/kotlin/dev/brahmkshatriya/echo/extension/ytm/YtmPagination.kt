@@ -45,7 +45,7 @@ internal object YtmPagination {
         for (k in 1..PAGES_AHEAD) {
             val token = YtmContinuation.at(base, start + k * PAGE_ROWS) ?: break
             val root = runCatching { browseContinuation(token) }.getOrNull() ?: break
-            val page = YtmParsers.parseListTracks(root)
+            val page = parseListTracks(root)
             if (page.items.isEmpty()) break
             // Without the response's own position we cannot tell drift-overlap from a page that
             // answers some other position, so any repeated row ends the run (limusic join_page is

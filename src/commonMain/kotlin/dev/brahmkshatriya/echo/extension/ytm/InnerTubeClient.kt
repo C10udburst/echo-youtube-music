@@ -23,249 +23,6 @@ import kotlinx.serialization.json.putJsonObject
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 
-internal data class YtmClientProfile(
-    val id: String,
-    val clientName: String,
-    val clientVersion: String,
-    val clientId: String,
-    val userAgent: String,
-    val osName: String? = null,
-    val osVersion: String? = null,
-    val deviceMake: String? = null,
-    val deviceModel: String? = null,
-    val androidSdkVersion: String? = null,
-    val platform: String? = null,
-    val includeUserAgentInContext: Boolean = false,
-    val loginSupported: Boolean = false,
-)
-
-internal object YtmClients {
-    const val ORIGIN = "https://music.youtube.com"
-    const val REFERER = "https://music.youtube.com/"
-    const val USER_AGENT_WEB =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
-
-    // Matched to MetrolistGroup/innertubex
-    val WEB_REMIX = YtmClientProfile(
-        id = "web_remix",
-        clientName = "WEB_REMIX",
-        clientVersion = "1.20260707.12.00",
-        clientId = "67",
-        userAgent = USER_AGENT_WEB,
-        loginSupported = true,
-    )
-
-    // Only the iOS Music client receives time-synced lyrics (timedLyricsModel)
-    val IOS_MUSIC = YtmClientProfile(
-        id = "ios_music",
-        clientName = "IOS_MUSIC",
-        clientVersion = "7.27.0",
-        clientId = "26",
-        userAgent = "com.google.ios.youtubemusic/7.27.0 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
-        osName = "iPhone",
-        osVersion = "18.1.0.22B83",
-        deviceMake = "Apple",
-        deviceModel = "iPhone16,2",
-        platform = "MOBILE",
-    )
-
-    // YouTube iOS (iPhone). NOTE: the InnerTube clientName is "IOS" — the literal "IPHONE"
-    // is rejected by InnerTube with HTTP 400 INVALID_ARGUMENT (verified live 2026-12), so this
-    // profile carries clientName "IOS" under the id "iphone". It is the identity that serves HLS
-    // (streamingData.hlsManifestUrl) to anonymous requests; its adaptiveFormats are SABR-only
-    // (no plain url / signatureCipher), so the HLS manifest is its only playable output. Profile
-    // matched to MetrolistGroup/innertubex YouTubeClient.IOS.
-    val IPHONE = YtmClientProfile(
-        id = "iphone",
-        clientName = "IOS",
-        clientVersion = "21.26.4",
-        clientId = "5",
-        userAgent = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-        osName = "iPhone",
-        osVersion = "18.3.2.22D82",
-        deviceMake = "Apple",
-        deviceModel = "iPhone16,2",
-        includeUserAgentInContext = true,
-    )
-
-    val VISIONOS = YtmClientProfile(
-        id = "visionos",
-        clientName = "VISIONOS",
-        clientVersion = "1.02",
-        clientId = "101",
-        userAgent =
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 " +
-                "(KHTML, like Gecko) Version/26.0 Safari/605.1.15",
-        osName = "visionOS",
-        osVersion = "26.5.23O471",
-        deviceMake = "Apple",
-        deviceModel = "RealityDevice17,1",
-    )
-
-    val ANDROID_VR_1_65_10 = YtmClientProfile(
-        id = "android_vr_1_65_10",
-        clientName = "ANDROID_VR",
-        clientVersion = "1.65.10",
-        clientId = "28",
-        userAgent =
-            "com.google.android.apps.youtube.vr.oculus/1.65.10 " +
-                "(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-        osName = "Android",
-        osVersion = "12L",
-        deviceMake = "Oculus",
-        deviceModel = "Quest 3",
-        androidSdkVersion = "32",
-        includeUserAgentInContext = true,
-    )
-
-    val ANDROID_VR_1_61_48 = YtmClientProfile(
-        id = "android_vr_1_61_48",
-        clientName = "ANDROID_VR",
-        clientVersion = "1.61.48",
-        clientId = "28",
-        userAgent =
-            "com.google.android.apps.youtube.vr.oculus/1.61.48 " +
-                "(Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1; Cronet/132.0.6808.3)",
-        osName = "Android",
-        osVersion = "12",
-        deviceMake = "Oculus",
-        deviceModel = "Quest 3",
-        androidSdkVersion = "32",
-        includeUserAgentInContext = true,
-    )
-
-    /** Every bundled profile, in the order settings are declared for them (B7). */
-    val ALL: List<YtmClientProfile> = listOf(
-        WEB_REMIX,
-        IOS_MUSIC,
-        VISIONOS,
-        ANDROID_VR_1_65_10,
-        ANDROID_VR_1_61_48,
-        IPHONE,
-    )
-
-    // IPHONE (HLS) sits after the plain-URL clients and before WEB_REMIX (the ciphered last
-    // resort): when every direct client refuses, an HLS manifest still plays where WEB_REMIX's
-    // ciphered formats cannot be deciphered.
-    val PLAYER_FALLBACKS: List<YtmClientProfile> = listOf(
-        VISIONOS,
-        ANDROID_VR_1_65_10,
-        ANDROID_VR_1_61_48,
-        IPHONE,
-    )
-
-    /** Full resolver order: the no-login clients first, WEB_REMIX as the last resort (B2). */
-    val PLAYER_CLIENTS: List<YtmClientProfile> = PLAYER_FALLBACKS + WEB_REMIX
-}
-
-/** Per-client version/User-Agent overrides sourced from settings (B7). */
-internal data class YtmClientOverride(
-    val version: String? = null,
-    val userAgent: String? = null,
-)
-
-/** Why a given client could not serve a track (B2/B3/B5 diagnostics). */
-internal enum class YtmPlaybackIssue {
-    LOGIN_REQUIRED,
-    AGE_RESTRICTED,
-    REGION_BLOCKED,
-    BOT_CHECK,
-    UNAVAILABLE,
-    GENERIC,
-}
-
-/** Classifies an InnerTube `playabilityStatus` block (B3). */
-internal data class YtmPlayability(
-    val status: String?,
-    val reason: String?,
-    val issue: YtmPlaybackIssue?,
-) {
-    val isOk: Boolean get() = issue == null
-    val detail: String get() = listOfNotNull(status, reason).joinToString(": ")
-}
-
-internal object YtmPlayabilityMapper {
-    fun evaluate(root: JsonObject): YtmPlayability {
-        val ps = root.obj("playabilityStatus")
-        val status = ps?.str("status")
-        val reason = ps?.str("reason")?.takeIf { it.isNotBlank() }
-        if (status == null || status == "OK") return YtmPlayability(status, reason, null)
-        // Reason keywords first: age gates and bot checks often arrive as LOGIN_REQUIRED or ERROR.
-        val issue = classifyReason(reason) ?: when (status) {
-            "LOGIN_REQUIRED" -> YtmPlaybackIssue.LOGIN_REQUIRED
-            "AGE_VERIFIED", "AGE_CHECK_REQUIRED" -> YtmPlaybackIssue.AGE_RESTRICTED
-            "UNPLAYABLE" -> YtmPlaybackIssue.UNAVAILABLE
-            else -> YtmPlaybackIssue.GENERIC
-        }
-        return YtmPlayability(status, reason, issue)
-    }
-
-    private fun classifyReason(reason: String?): YtmPlaybackIssue? {
-        if (reason.isNullOrBlank()) return null
-        val r = reason.lowercase()
-        return when {
-            r.contains("bot") || r.contains("captcha") || r.contains("unusual") ||
-                r.contains("automated") || r.contains("confirm you") ||
-                r.contains("sign in to confirm") -> YtmPlaybackIssue.BOT_CHECK
-            r.contains("age-restricted") || r.contains("age restricted") ||
-                r.contains("age verify") || r.contains("age-verified") ||
-                r.contains("age check") || r.contains("mature content") ||
-                r.contains("inappropriate content") -> YtmPlaybackIssue.AGE_RESTRICTED
-            r.contains("country") || r.contains("region") || r.contains("geo") ||
-                r.contains("licensed") || r.contains("not available in your") ->
-                YtmPlaybackIssue.REGION_BLOCKED
-            r.contains("private") || r.contains("removed") || r.contains("deleted") ||
-                r.contains("unavailable") || r.contains("broken") -> YtmPlaybackIssue.UNAVAILABLE
-            else -> null
-        }
-    }
-
-    /** The user-facing error for a refusal (B3): specific codes + reasons, not a bare no_stream. */
-    fun toException(issue: YtmPlaybackIssue, status: String?, reason: String?): Exception {
-        val why = listOfNotNull(status, reason).filter { it.isNotBlank() }.joinToString(": ")
-        return when (issue) {
-            YtmPlaybackIssue.LOGIN_REQUIRED -> EchoError.LoginRequired.asException(
-                "Sign in to YouTube Music to play this track" +
-                    (why.takeIf { it.isNotBlank() }?.let { " (YouTube returned $it)" } ?: ""),
-            )
-            YtmPlaybackIssue.AGE_RESTRICTED -> EchoError.Custom(
-                "age_restricted",
-                "Age-restricted and unavailable here" +
-                    (why.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""),
-            ).asException()
-            YtmPlaybackIssue.REGION_BLOCKED -> EchoError.Custom(
-                "region_blocked",
-                "Not available in your region" +
-                    (why.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""),
-            ).asException()
-            YtmPlaybackIssue.BOT_CHECK -> EchoError.Custom(
-                "bot_check",
-                "YouTube is asking for a bot check" +
-                    (why.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "") +
-                    ". Try again later or sign in.",
-            ).asException()
-            YtmPlaybackIssue.UNAVAILABLE -> EchoError.Custom(
-                "unavailable",
-                "Track unavailable" + (why.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""),
-            ).asException()
-            YtmPlaybackIssue.GENERIC -> EchoError.Custom(
-                "playback_error",
-                "Playback failed" + (why.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""),
-            ).asException()
-        }
-    }
-}
-
-/** One client's answer during stream resolution (B2). */
-internal data class YtmClientAttempt(
-    val clientId: String,
-    val clientName: String,
-    val playability: YtmPlayability?,
-    val httpStatus: Int?,
-    val networkError: String?,
-    val cipheredFormats: Int,
-)
-
 internal class InnerTubeClient(
     private val http: HttpClient,
 ) {
@@ -541,19 +298,19 @@ internal class InnerTubeClient(
                 )
                 continue
             }
-            val audio = YtmParsers.extractAudioFormats(root, profile.userAgent)
-            val video = YtmParsers.extractVideoFormats(root, profile.userAgent)
+            val audio = extractAudioFormats(root, profile.userAgent)
+            val video = extractVideoFormats(root, profile.userAgent)
             // HLS is the playable output of SABR-only clients (IPHONE) and a complement for
             // clients that also serve plain URLs (VISIONOS answers with both).
-            val hls = YtmParsers.extractHlsFormats(root, profile.userAgent)
-            val ciphered = YtmParsers.countCipheredFormats(root)
+            val hls = extractHlsFormats(root, profile.userAgent)
+            val ciphered = countCipheredFormats(root)
             if (audio.isEmpty() && video.isEmpty() && hls.isEmpty()) {
                 attempts += YtmClientAttempt(
                     profile.id, profile.clientName, null, status, null, cipheredFormats = ciphered,
                 )
                 continue
             }
-            val expiresAtMs = YtmParsers.parseStreamExpiryMs(root)?.let { nowMs + it }
+            val expiresAtMs = parseStreamExpiryMs(root)?.let { nowMs + it }
             lastPlayerProfile = profile
             return YtmResolvedMedia(
                 playerRoot = root,
@@ -592,7 +349,7 @@ internal class InnerTubeClient(
         if (hls.isEmpty()) return hls
         val master = hls.first().url
         val text = fetchText(master, userAgent) ?: return hls
-        val rendition = YtmParsers.extractHlsAudioRendition(text, userAgent) ?: return hls
+        val rendition = extractHlsAudioRendition(text, userAgent) ?: return hls
         return listOf(rendition)
     }
 
@@ -639,7 +396,7 @@ internal class InnerTubeClient(
             return YtmStreamUrl(fmt.url, fmt.userAgent)
         }
         if (streamableId.startsWith("hls_")) {
-            val hls = resolved.hlsFormats.firstOrNull { YtmParsers.hlsStreamableId(it) == streamableId }
+            val hls = resolved.hlsFormats.firstOrNull { hlsStreamableId(it) == streamableId }
                 ?: resolved.hlsFormats.firstOrNull()
                 ?: throw EchoError.Custom("no_stream", "HLS stream unavailable for $videoId").asException()
             return YtmStreamUrl(hls.url, hls.userAgent)
@@ -697,80 +454,3 @@ internal class InnerTubeClient(
         ).asException()
     }
 }
-
-/** Settings-driven version/User-Agent substitution for a bundled client profile (B7). */
-internal fun YtmClientProfile.withClientOverride(override: YtmClientOverride?): YtmClientProfile {
-    if (override == null) return this
-    return copy(
-        clientVersion = override.version?.takeIf { it.isNotBlank() } ?: clientVersion,
-        userAgent = override.userAgent?.takeIf { it.isNotBlank() } ?: userAgent,
-    )
-}
-
-@OptIn(ExperimentalTime::class)
-internal fun nowEpochMs(): Long = Clock.System.now().toEpochMilliseconds()
-
-internal data class YtmStreamUrl(val url: String, val userAgent: String)
-
-internal data class YtmAudioFormat(
-    val itag: Int,
-    val url: String,
-    val mimeType: String,
-    val bitrate: Int,
-    val sampleRate: Int?,
-    val contentLength: Long?,
-    val userAgent: String,
-    // PLAN C6: raw mimeType keeps the codecs= parameter for accurate labelling.
-    val rawMimeType: String = mimeType,
-)
-
-internal data class YtmVideoFormat(
-    val itag: Int,
-    val url: String,
-    val mimeType: String,
-    val bitrate: Int,
-    val width: Int,
-    val height: Int,
-    val qualityLabel: String?,
-    val isMuxed: Boolean,
-    val userAgent: String,
-    val rawMimeType: String = mimeType,
-)
-
-/**
- * An HLS (.m3u8) stream from a player response. SABR-only clients (IPHONE) expose just the
- * master manifest; [YtmParsers.extractHlsAudioRendition] narrows that to an audio-only media
- * playlist when one is available. [mimeType] is the manifest type the Echo host maps to
- * [dev.brahmkshatriya.echo.models.StreamMedia.Http.Format.Hls] playback.
- */
-internal data class YtmHlsFormat(
-    val url: String,
-    val mimeType: String,
-    val userAgent: String,
-    val itag: Int? = null,
-    val isAudioOnly: Boolean = false,
-    val bitrate: Int = 0,
-)
-
-internal data class YtmResolvedMedia(
-    val playerRoot: JsonObject,
-    val audioFormats: List<YtmAudioFormat>,
-    val videoFormats: List<YtmVideoFormat>,
-    /** HLS (.m3u8) manifests from this resolve — the iOS client's output and a complement elsewhere. */
-    val hlsFormats: List<YtmHlsFormat> = emptyList(),
-    val clientName: String = "UNKNOWN",
-    val resolvedAtMs: Long = 0L,
-    /** Wall-clock ms when the stream URLs in [playerRoot] expire, when YouTube said (B4). */
-    val expiresAtMs: Long? = null,
-    /** Formats present but carrying signatureCipher/cipher instead of a plain url (B5). */
-    val cipheredFormatCount: Int = 0,
-)
-
-// Safe JsonElement navigation helpers
-internal fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
-internal fun JsonObject.arr(key: String): JsonArray? = this[key] as? JsonArray
-internal fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
-internal fun JsonObject.int(key: String): Int? = str(key)?.toIntOrNull()
-internal fun JsonObject.lng(key: String): Long? = str(key)?.toLongOrNull()
-internal fun JsonElement.asObj(): JsonObject? = this as? JsonObject
-internal fun JsonElement.asArr(): JsonArray? = this as? JsonArray

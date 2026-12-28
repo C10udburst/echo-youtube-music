@@ -80,7 +80,7 @@ class YtmExtensionTest {
             StandardFeedItem.TrackList("list", "More", tracks = listOf(other)),
             StandardFeedItem.Header("h", "Header"),
         ).toFeedPage()
-        val tracks = YtmParsers.collectFeedTracks(page)
+        val tracks = collectFeedTracks(page)
         assertEquals(listOf("s1", "s2", "s2"), tracks.map { it.id })
     }
 
@@ -96,14 +96,14 @@ class YtmExtensionTest {
 
     @Test
     fun parseDurationHandlesYtmFormats() {
-        assertEquals(185_000L, YtmParsers.parseDurationMs("3:05"))
-        assertEquals(3_725_000L, YtmParsers.parseDurationMs("1:02:05"))
-        assertNull(YtmParsers.parseDurationMs(null))
-        assertNull(YtmParsers.parseDurationMs("Live"))
+        assertEquals(185_000L, parseDurationMs("3:05"))
+        assertEquals(3_725_000L, parseDurationMs("1:02:05"))
+        assertNull(parseDurationMs(null))
+        assertNull(parseDurationMs("Live"))
         // C8: bare numbers and dates are not durations.
-        assertNull(YtmParsers.parseDurationMs("2024"))
-        assertNull(YtmParsers.parseDurationMs("42"))
-        assertNull(YtmParsers.parseDurationMs("2:"))
+        assertNull(parseDurationMs("2024"))
+        assertNull(parseDurationMs("42"))
+        assertNull(parseDurationMs("2:"))
     }
 
     @Test
@@ -130,7 +130,7 @@ class YtmExtensionTest {
             """.trimIndent(),
         ).jsonObject
 
-        val item = YtmParsers.parseResponsiveItem(json)
+        val item = parseResponsiveItem(json)
         val parsed = assertIs<dev.brahmkshatriya.echo.models.Track>(item)
         assertEquals(247_000L, parsed.durationMs)
     }
@@ -171,13 +171,13 @@ class YtmExtensionTest {
             """.trimIndent(),
         ).jsonObject
 
-        val formats = YtmParsers.extractAudioFormats(json, "test-ua")
+        val formats = extractAudioFormats(json, "test-ua")
         assertEquals(2, formats.size)
         // webm/opus preferred but AAC retained as fallback (C6)
         assertEquals(251, formats.first().itag)
         assertEquals(140, formats.last().itag)
-        assertEquals("OPUS", YtmParsers.codecLabel(formats.first().rawMimeType))
-        assertEquals("AAC", YtmParsers.codecLabel(formats.last().rawMimeType))
+        assertEquals("OPUS", codecLabel(formats.first().rawMimeType))
+        assertEquals("AAC", codecLabel(formats.last().rawMimeType))
     }
 
     @Test
@@ -223,7 +223,7 @@ class YtmExtensionTest {
             """.trimIndent(),
         ).jsonObject
 
-        val item = YtmParsers.parseResponsiveItem(json)
+        val item = parseResponsiveItem(json)
         val parsed = assertIs<dev.brahmkshatriya.echo.models.Track>(item)
         assertEquals("dQw4w9WgXcQ", parsed.id)
         assertEquals("Never Gonna Give You Up", parsed.title)
@@ -260,7 +260,7 @@ class YtmExtensionTest {
             }
             """.trimIndent(),
         ).jsonObject
-        val artist = YtmParsers.parseArtistHeader("UCDa1uGKO7pqToJHVdvkNuA", json, "Daft Punk")
+        val artist = parseArtistHeader("UCDa1uGKO7pqToJHVdvkNuA", json, "Daft Punk")
         assertEquals("true", artist.extras["subscribed"])
         assertEquals("12500000", artist.extras["followerCount"])
         assertTrue(ItemAction.Follow in artist.actions)
@@ -276,7 +276,7 @@ class YtmExtensionTest {
             01:02:05 - Third Track
             bogus line without a timestamp
         """.trimIndent()
-        val chapters = YtmParsers.extractChapters(description, 13_900_000L)
+        val chapters = extractChapters(description, 13_900_000L)
         assertEquals(3, chapters.size)
         assertEquals("Treat Me Right (Original Mix) - Tommy, Pete Bellis", chapters[0].name)
         assertEquals(0L, chapters[0].startMs)
@@ -288,12 +288,12 @@ class YtmExtensionTest {
 
     @Test
     fun extractChaptersIgnoresOrdinaryDescriptions() {
-        assertTrue(YtmParsers.extractChapters("Just a song, no timestamps", 200_000L).isEmpty())
-        assertTrue(YtmParsers.extractChapters(null, null).isEmpty())
+        assertTrue(extractChapters("Just a song, no timestamps", 200_000L).isEmpty())
+        assertTrue(extractChapters(null, null).isEmpty())
         // Single timestamp is not enough to call something a chapter list.
-        assertTrue(YtmParsers.extractChapters("0:00 Intro", 60_000L).isEmpty())
+        assertTrue(extractChapters("0:00 Intro", 60_000L).isEmpty())
         // Non-ascending timestamps are dropped.
-        val chapters = YtmParsers.extractChapters("5:00 B\n1:00 A\n9:00 C", 600_000L)
+        val chapters = extractChapters("5:00 B\n1:00 A\n9:00 C", 600_000L)
         assertEquals(listOf("B", "C"), chapters.map { it.name })
     }
 
@@ -319,7 +319,7 @@ class YtmExtensionTest {
             }
             """.trimIndent(),
         ).jsonObject
-        assertEquals("OLAK5uy_lDfMQbaDa3e8SU1vcBJDqsnqcUhgITyo", YtmParsers.extractAlbumAudioPlaylistId(json))
+        assertEquals("OLAK5uy_lDfMQbaDa3e8SU1vcBJDqsnqcUhgITyo", extractAlbumAudioPlaylistId(json))
     }
 
     @Test
@@ -342,8 +342,8 @@ class YtmExtensionTest {
             }
             """.trimIndent(),
         ).jsonObject
-        assertEquals("CONT_TOKEN_123", YtmParsers.extractContinuation(json))
-        assertNull(YtmParsers.extractContinuation(null))
+        assertEquals("CONT_TOKEN_123", extractContinuation(json))
+        assertNull(extractContinuation(null))
     }
 
     @Test

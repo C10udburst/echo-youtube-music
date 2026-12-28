@@ -46,7 +46,7 @@ class YtmHlsTest {
             } }
             """.trimIndent(),
         )
-        val hls = YtmParsers.extractHlsFormats(root, iosUa)
+        val hls = extractHlsFormats(root, iosUa)
         assertEquals(1, hls.size)
         val fmt = hls.first()
         assertTrue(fmt.url.endsWith("/playlist/index.m3u8"))
@@ -58,14 +58,14 @@ class YtmHlsTest {
 
     @Test
     fun noHlsWhenManifestAbsentOrBlank() {
-        assertTrue(YtmParsers.extractHlsFormats(json("""{ "streamingData": {} }"""), iosUa).isEmpty())
+        assertTrue(extractHlsFormats(json("""{ "streamingData": {} }"""), iosUa).isEmpty())
         assertTrue(
-            YtmParsers.extractHlsFormats(
+            extractHlsFormats(
                 json("""{ "streamingData": { "hlsManifestUrl": "  " } }"""),
                 iosUa,
             ).isEmpty(),
         )
-        assertTrue(YtmParsers.extractHlsFormats(json("{}"), iosUa).isEmpty())
+        assertTrue(extractHlsFormats(json("{}"), iosUa).isEmpty())
     }
 
     // --- audio-only rendition parsing (pure m3u8 text) ---
@@ -92,7 +92,7 @@ class YtmHlsTest {
 
     @Test
     fun prefersAacLcAudioRenditionFromMaster() {
-        val rendition = YtmParsers.extractHlsAudioRendition(masterManifest, iosUa)
+        val rendition = extractHlsAudioRendition(masterManifest, iosUa)
         assertNotNull(rendition)
         // itag 234 (AAC-LC) wins over 233 (HE-AAC); subtitles and muxed variants are ignored.
         assertEquals(234, rendition.itag)
@@ -107,7 +107,7 @@ class YtmHlsTest {
         val only233 = masterManifest.lines()
             .filterNot { it.contains("GROUP-ID=\"234\"") }
             .joinToString("\n")
-        val rendition = YtmParsers.extractHlsAudioRendition(only233, iosUa)
+        val rendition = extractHlsAudioRendition(only233, iosUa)
         assertNotNull(rendition)
         assertEquals(233, rendition.itag)
         assertTrue(rendition.isAudioOnly)
@@ -120,8 +120,8 @@ class YtmHlsTest {
             #EXT-X-STREAM-INF:BANDWIDTH=385245,AUDIO="234"
             https://manifest.googlevideo.com/d/playlist/index.m3u8
         """.trimIndent()
-        assertNull(YtmParsers.extractHlsAudioRendition(videoOnly, iosUa))
-        assertNull(YtmParsers.extractHlsAudioRendition("", iosUa))
+        assertNull(extractHlsAudioRendition(videoOnly, iosUa))
+        assertNull(extractHlsAudioRendition("", iosUa))
     }
 
     // --- streamable id stability (B4 re-resolve matching) ---
@@ -130,8 +130,8 @@ class YtmHlsTest {
     fun hlsStreamableIdsAreStable() {
         val audio = YtmHlsFormat("u", "application/x-mpegURL", iosUa, itag = 234, isAudioOnly = true)
         val master = YtmHlsFormat("u", "application/x-mpegURL", iosUa)
-        assertEquals("hls_audio_234", YtmParsers.hlsStreamableId(audio))
-        assertEquals("hls_master", YtmParsers.hlsStreamableId(master))
+        assertEquals("hls_audio_234", hlsStreamableId(audio))
+        assertEquals("hls_master", hlsStreamableId(master))
     }
 
     // --- streamable wiring: mime/UA/format propagate into the Track ---
@@ -160,7 +160,7 @@ class YtmHlsTest {
             itag = 234,
             isAudioOnly = true,
         )
-        val trackOut = YtmParsers.extractTrackFromPlayer(
+        val trackOut = extractTrackFromPlayer(
             fallback = track("vid", "T"),
             playerRoot = playerRoot,
             audioFormats = listOf(audio),
@@ -190,7 +190,7 @@ class YtmHlsTest {
     @Test
     fun extractTrackFromPlayerWithoutHlsIsUnchanged() {
         val playerRoot = json("""{ "videoDetails": { "title": "T", "lengthSeconds": "1" } }""")
-        val trackOut = YtmParsers.extractTrackFromPlayer(
+        val trackOut = extractTrackFromPlayer(
             fallback = track("vid", "T"),
             playerRoot = playerRoot,
             audioFormats = emptyList(),

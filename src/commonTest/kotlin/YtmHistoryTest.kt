@@ -80,14 +80,14 @@ class YtmHistoryTest {
             }
             """.trimIndent(),
         )
-        val (url, cpn) = YtmParsers.extractPlaybackTracking(root)
+        val (url, cpn) = extractPlaybackTracking(root)
         assertEquals("https://s.youtube.com/api/stats/playback?ns=yt&docid=vid1", url)
         assertEquals("cpnXYZ", cpn)
     }
 
     @Test
     fun extractPlaybackTrackingToleratesMissingBlocks() {
-        val (url, cpn) = YtmParsers.extractPlaybackTracking(json("""{"cpn": "x"}"""))
+        val (url, cpn) = extractPlaybackTracking(json("""{"cpn": "x"}"""))
         assertNull(url)
         assertEquals("x", cpn)
     }
@@ -117,8 +117,8 @@ class YtmHistoryTest {
             }
             """.trimIndent(),
         )
-        val formats = YtmParsers.extractAudioFormats(playerRoot, "TEST-UA")
-        val result = YtmParsers.extractTrackFromPlayer(
+        val formats = extractAudioFormats(playerRoot, "TEST-UA")
+        val result = extractTrackFromPlayer(
             track("vid1", "Fallback"),
             playerRoot,
             formats,
@@ -151,8 +151,8 @@ class YtmHistoryTest {
             }
             """.trimIndent(),
         )
-        val formats = YtmParsers.extractAudioFormats(playerRoot, "TEST-UA")
-        val result = YtmParsers.extractTrackFromPlayer(
+        val formats = extractAudioFormats(playerRoot, "TEST-UA")
+        val result = extractTrackFromPlayer(
             track("vid1", "Fallback"),
             playerRoot,
             formats,
