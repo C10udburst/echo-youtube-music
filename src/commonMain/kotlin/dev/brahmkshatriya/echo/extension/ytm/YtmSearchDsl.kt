@@ -68,14 +68,20 @@ internal fun EchoScope<StandardFeedItem>.ytmSearch(deps: YtmDeps) {
                 Tab("playlists", "Playlists", mapOf("params" to YtmSearchParams.PLAYLISTS)),
             )
             page { tab, cursor ->
+                val queryText = query.trim()
+                if (cursor == null && queryText.isEmpty()) {
+                    // InnerTube answers a query-less search with HTTP 400; an empty box is
+                    // "nothing searched yet", so report no results without asking.
+                    return@page emptyList<StandardFeedItem>().toFeedPage()
+                }
                 val root = if (cursor != null) {
                     // Continuation pages name no query; keep them anonymous.
                     api.search(continuation = cursor, anonymous = true)
                 } else {
                     // The user explicitly submitted this query, so it may carry the account.
                     val params = tab?.extras?.get("params").orEmpty()
-                    cachedJsonObject(cache, cacheJson, "search:$query:$params", TTL_SEARCH_MS, api.isAuthenticated) {
-                        api.search(query = query, params = tab?.extras?.get("params"))
+                    cachedJsonObject(cache, cacheJson, "search:$queryText:$params", TTL_SEARCH_MS, api.isAuthenticated) {
+                        api.search(query = queryText, params = tab?.extras?.get("params"))
                     }
                 }
                 parseSearchPage(root)
