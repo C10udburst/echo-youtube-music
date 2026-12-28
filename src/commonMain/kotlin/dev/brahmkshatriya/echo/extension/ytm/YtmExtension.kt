@@ -232,6 +232,14 @@ val ytmExtension = extension {
                 resolved.videoFormats,
             )
         }
+        chapters { track ->
+            // YouTube exposes DJ mix / podcast chapters as timestamped lines in the description
+            // (videoDetails.shortDescription in the player response), not as structured data.
+            val playerRoot = runCatching { api.player(track.id, YtmClients.VISIONOS) }.getOrNull()
+            val description = playerRoot?.obj("videoDetails")?.str("shortDescription")
+            if (description.isNullOrBlank()) return@chapters emptyList()
+            YtmParsers.extractChapters(description, track.durationMs)
+        }
         stream { track, streamable ->
             if (streamable.kind == Streamable.Kind.Video) {
                 val videoUrl = streamable.extras["url"]
@@ -501,6 +509,7 @@ val ytmExtension = extension {
 
 private fun normalizePlaylistBrowseId(id: String): String =
     if (id.startsWith("VL") || id.startsWith("MPREb_") || id.startsWith("RD")) id else "VL$id"
+
 
 private fun extractQueryParam(url: String, key: String): String? {
     val query = url.substringAfter("?", "").substringBefore("#")

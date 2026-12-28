@@ -3,6 +3,7 @@ package dev.brahmkshatriya.echo.extension.ytm
 import dev.brahmkshatriya.echo.models.Account
 import dev.brahmkshatriya.echo.models.Album
 import dev.brahmkshatriya.echo.models.Artist
+import dev.brahmkshatriya.echo.models.Chapter
 import dev.brahmkshatriya.echo.models.FeedPage
 import dev.brahmkshatriya.echo.models.FeedRef
 import dev.brahmkshatriya.echo.models.ImageSource
@@ -12,6 +13,7 @@ import dev.brahmkshatriya.echo.models.MediaItem
 import dev.brahmkshatriya.echo.models.PartialDate
 import dev.brahmkshatriya.echo.models.Playlist
 import dev.brahmkshatriya.echo.models.QuickSearchItem
+import dev.brahmkshatriya.echo.models.SkipBehavior
 import dev.brahmkshatriya.echo.models.StandardFeedItem
 import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Tab
@@ -67,6 +69,54 @@ internal object YtmParsers {
         for (p in parts) seconds = seconds * 60L + p
         return seconds * 1000L
     }
+
+    // Timestamped tracklist lines from DJ mix / podcast descriptions, e.g.
+    // "00:04:23 | 2. Love Of Yesterday - Paul Lock" or "1:02:05 - Title".
+    private val chapterTimestampRegex = Regex(
+        """^(?:\d{1,3}:){0,2}\d{1,2}:\d{2}(?:\.\d{1,3})?(?:\s+.*)?$""",
+    )
+    private val chapterTimestampHeadRegex = Regex(
+        """^((?:\d{1,3}:){0,2})(\d{1,2}):(\d{2})(?:\.\d{1,3})?\s*[-–—|:•.)]?\s*(.*)$""",
+    )
+
+    /**
+     * Parse chapters from a video description containing timestamped tracklist lines.
+     * Returns an empty list unless at least two ascending timestamps are found, so ordinary
+     * song descriptions never produce spurious chapters.
+     */
+    fun extractChapters(description: String?, durationMs: Long?): List<Chapter> {
+        if (description.isNullOrBlank()) return emptyList()
+        val parsed = mutableListOf<Pair<Long, String>>()
+        for (rawLine in description.lines()) {
+            val line = rawLine.trim()
+            if (!chapterTimestampRegex.matches(line)) continue
+            val m = chapterTimestampHeadRegex.find(line) ?: continue
+            val groups = m.groupValues
+            val hoursPart = groups[1].trimEnd(':')
+            var seconds = 0L
+            if (hoursPart.isNotEmpty()) {
+                for (h in hoursPart.split(":")) {
+                    val hv = h.toLongOrNull() ?: break
+                    seconds = seconds * 60L + hv
+                }
+            }
+            val minutes = groups[2].toLongOrNull() ?: continue
+            val secs = groups[3].toLongOrNull() ?: continue
+            val startMs = ((seconds * 60L + minutes) * 60L + secs) * 1000L
+            var name = groups[4].trim().trimStart('-', '–', '—', '|', ':', '•', '.', ')', ' ')
+            // Strip leading track numbers like "2." or "12)".
+            name = name.replaceFirst(Regex("""^\d{1,3}[.)]\s*"""), "").trim()
+            if (name.isEmpty()) continue
+            if (parsed.isNotEmpty() && startMs <= parsed.last().first) continue
+            parsed += startMs to name
+        }
+        if (parsed.size < 2) return emptyList()
+        return parsed.mapIndexed { idx, (startMs, name) ->
+            val endMs = if (idx + 1 < parsed.size) parsed[idx + 1].first else durationMs
+            Chapter(name = name, startMs = startMs, endMs = endMs, skip = SkipBehavior.None)
+        }
+    }
+
 
     fun extractContinuation(sectionList: JsonObject?): String? {
         if (sectionList == null) return null
