@@ -128,6 +128,71 @@ class YtmExtensionTest {
     }
 
     @Test
+    fun extractChaptersFromDjMixDescription() {
+        val description = """
+            Stream 24/7: https://example.com
+            00:00:00 | 1. Treat Me Right (Original Mix) - Tommy, Pete Bellis
+            https://youtu.be/iOE2Pe4bo04
+            00:04:23 | 2. Love Of Yesterday - Paul Lock
+            01:02:05 - Third Track
+            bogus line without a timestamp
+        """.trimIndent()
+        val chapters = YtmParsers.extractChapters(description, 13_900_000L)
+        assertEquals(3, chapters.size)
+        assertEquals("Treat Me Right (Original Mix) - Tommy, Pete Bellis", chapters[0].name)
+        assertEquals(0L, chapters[0].startMs)
+        assertEquals(263_000L, chapters[1].startMs)
+        assertEquals(3_725_000L, chapters[2].startMs)
+        assertEquals(13_900_000L, chapters[2].endMs)
+        assertEquals(3_725_000L, chapters[1].endMs)
+    }
+
+    @Test
+    fun extractChaptersIgnoresOrdinaryDescriptions() {
+        assertTrue(YtmParsers.extractChapters("Just a song, no timestamps", 200_000L).isEmpty())
+        assertTrue(YtmParsers.extractChapters(null, null).isEmpty())
+        // Single timestamp is not enough to call something a chapter list.
+        assertTrue(YtmParsers.extractChapters("0:00 Intro", 60_000L).isEmpty())
+        // Non-ascending timestamps are dropped.
+        val chapters = YtmParsers.extractChapters("5:00 B\n1:00 A\n9:00 C", 600_000L)
+        assertEquals(listOf("B", "C"), chapters.map { it.name })
+    }
+
+    @Test
+    fun extractAlbumAudioPlaylistIdScopedToTrackRows() {
+        val json = Json.parseToJsonElement(
+            """
+            {
+              "contents": {
+                "musicResponsiveListItemRenderer": {
+                  "overlay": {
+                    "playNavigationEndpoint": {
+                      "watchEndpoint": { "playlistId": "OLAK5uy_lDfMQbaDa3e8SU1vcBJDqsnqcUhgITyo" }
+                    }
+                  }
+                }
+              },
+              "carousel": {
+                "musicTwoRowItemRenderer": {
+                  "playlistId": "OLAK5uy_WRONGALBUM"
+                }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+        assertEquals("OLAK5uy_lDfMQbaDa3e8SU1vcBJDqsnqcUhgITyo", YtmParsers.extractAlbumAudioPlaylistId(json))
+    }
+
+    @Test
+    fun radioMixIdNeverManglesRdIds() {
+        assertEquals("RDAMPLPL123", radioMixId("RDAMPL", "PL123"))
+        assertEquals("RDAMPLPL123", radioMixId("RDAMPL", "VLPL123"))
+        // Already-RD ids pass through untouched — never VLRD... (C2 interaction).
+        assertEquals("RDAEMXYZ", radioMixId("RDAMPL", "RDAEMXYZ"))
+        assertEquals("RDAEMXYZ", radioMixId("RDAMPL", "VLRDAEMXYZ"))
+    }
+
+    @Test
     fun extractsContinuationToken() {
         val json = Json.parseToJsonElement(
             """
