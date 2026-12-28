@@ -325,6 +325,31 @@ internal class InnerTubeClient(
         throw mapResolveFailure(videoId, attempts)
     }
 
+    /**
+     * Caption tracks from the player response (lyrics fallback for video uploads). Walks the
+     * player fallback chain until a client answers OK — the first OK answer is authoritative
+     * even when it carries no captions. Null when every client failed at the network level.
+     */
+    suspend fun captionTracks(videoId: String): List<YtmCaptionTrack>? {
+        for (base in YtmClients.PLAYER_CLIENTS) {
+            val (status, root) = runCatching { player(videoId, base) }.getOrNull() ?: continue
+            if (status !in 200..299) continue
+            return parseCaptionTracks(
+                root.obj("captions")?.obj("playerCaptionsTracklistRenderer")?.get("captionTracks"),
+            )
+        }
+        return null
+    }
+
+    /** GET one timedtext caption body as json3 (word-level timing for ASR); null on failure. */
+    internal suspend fun fetchCaptionBody(baseUrl: String): JsonObject? = runCatching {
+        http.get("$baseUrl&fmt=json3") {
+            header("User-Agent", YtmClients.WEB_REMIX.userAgent)
+            header("Origin", YtmClients.ORIGIN)
+            header("Referer", YtmClients.REFERER)
+        }.bodyAsText()
+    }.map { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }.getOrNull()
+
     /** Best-effort plain GET (reads an HLS master manifest); null on any failure. */
     private suspend fun fetchText(url: String, userAgent: String): String? = runCatching {
         http.get(url) {

@@ -86,6 +86,9 @@ internal fun EchoScope<StandardFeedItem>.ytmLyrics(deps: YtmDeps) {
                     id = lyricsBrowseId,
                     title = t.title,
                     subtitle = "YouTube Music",
+                    // Video id rides along so `load` can fall back to the video's caption
+                    // tracks (manual or auto-generated) when Musixmatch timing is absent.
+                    extras = mapOf("videoId" to t.id),
                 )
             ).toFeedPage()
         }
@@ -100,6 +103,17 @@ internal fun EchoScope<StandardFeedItem>.ytmLyrics(deps: YtmDeps) {
             }.getOrNull()
             if (synced != null) {
                 return@load lyr.copy(subtitle = "YouTube Music (Synced)", content = synced)
+            }
+            // Video captions: uploads without Musixmatch timing often still carry manual or
+            // auto-generated caption tracks (ASR ones are word-level).
+            val videoId = lyr.extras["videoId"]
+            if (videoId != null) {
+                val caption = runCatching {
+                    loadCaptionLyrics(api, cache, cacheJson, lyr.id, videoId)
+                }.getOrNull()
+                if (caption != null) {
+                    return@load lyr.copy(subtitle = caption.second, content = caption.first)
+                }
             }
             val browseRoot = cachedJsonObject(cache, cacheJson, "lyrics-web:${lyr.id}", TTL_LYRICS_MS, api.isAuthenticated) {
                 api.browse(browseId = lyr.id)
