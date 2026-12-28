@@ -524,6 +524,22 @@ val ytmExtension = extension {
                 }
             }
         }
+        save {
+            // "saved" is tagged by the library tabs; songs are also "saved" once liked.
+            check { item -> item.extras["saved"] == "true" || item.extras["liked"] == "true" }
+            set { item, liked ->
+                when (item) {
+                    // Liked Music IS the library for songs on YouTube Music.
+                    is dev.brahmkshatriya.echo.models.Track -> api.rateVideo(item.id, liked)
+                    is dev.brahmkshatriya.echo.models.Album -> api.ratePlaylist(
+                        item.extras["audioPlaylistId"] ?: item.id, liked,
+                    )
+                    else -> throw EchoError.Custom(
+                        "unsupported_action", "Only songs and albums can be saved",
+                    ).asException()
+                }
+            }
+        }
         share { item ->
             when (item) {
                 is dev.brahmkshatriya.echo.models.Track -> "https://music.youtube.com/watch?v=${item.id}"

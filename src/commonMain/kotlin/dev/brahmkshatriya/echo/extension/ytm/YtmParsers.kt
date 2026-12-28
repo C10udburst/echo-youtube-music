@@ -26,8 +26,11 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
 internal object YtmParsers {
-    private val defaultTrackActions = setOf(ItemAction.Play, ItemAction.Radio, ItemAction.Share, ItemAction.Like)
+    private val defaultTrackActions = setOf(
+        ItemAction.Play, ItemAction.Radio, ItemAction.Share, ItemAction.Like, ItemAction.Save,
+    )
     private val defaultContainerActions = setOf(ItemAction.Play, ItemAction.Share)
+    private val defaultAlbumActions = setOf(ItemAction.Play, ItemAction.Share, ItemAction.Save)
 
     fun extractText(obj: JsonObject?): String? {
         if (obj == null) return null
@@ -303,7 +306,7 @@ internal object YtmParsers {
             pageType == "MUSIC_PAGE_TYPE_ALBUM" || browseId.startsWith("MPREb_") -> album(browseId, title) {
                 this.subtitle = subtitle
                 cover = thumb
-                actions(*defaultContainerActions.toTypedArray())
+                actions(*defaultAlbumActions.toTypedArray())
             }
             pageType == "MUSIC_PAGE_TYPE_ARTIST" || browseId.startsWith("UC") -> artist(browseId, title) {
                 this.subtitle = subtitle
@@ -360,7 +363,7 @@ internal object YtmParsers {
                 cover = thumb
                 this.artists = artists
                 releaseDate = extractYear(subtitle)?.let { PartialDate(it) }
-                actions(*defaultContainerActions.toTypedArray())
+                actions(*defaultAlbumActions.toTypedArray())
             }
             pageType == "MUSIC_PAGE_TYPE_ARTIST" || browseId.startsWith("UC") -> artist(browseId, title) {
                 this.subtitle = subtitle
@@ -445,7 +448,7 @@ internal object YtmParsers {
                     this.artists = artists
                     this.isExplicit = isExplicit
                     releaseDate = extractYear(subtitle)?.let { PartialDate(it) }
-                    actions(*defaultContainerActions.toTypedArray())
+                    actions(*defaultAlbumActions.toTypedArray())
                 }
                 pageType == "MUSIC_PAGE_TYPE_ARTIST" || browseId.startsWith("UC") -> artist(browseId, title) {
                     this.subtitle = subtitle
@@ -513,13 +516,16 @@ internal object YtmParsers {
         val thumb = extractBestThumbnail(header)
         val artists = extractArtistsFromRuns(header?.obj("straplineTextOne") ?: subtitleObj)
         val year = extractYear(subtitle)
+        // Audio playlist id (OLAK5uy_...) is what the like endpoint targets for library saves.
+        val audioPlaylistId = header?.str("audioPlaylistId")
         return album(id, title) {
             this.subtitle = listOfNotNull(subtitle, secondSubtitle).joinToString(" • ").ifBlank { null }
             this.description = description
             cover = thumb
             this.artists = artists
             releaseDate = year?.let { PartialDate(it) }
-            actions(*defaultContainerActions.toTypedArray())
+            extras { if (!audioPlaylistId.isNullOrBlank()) put("audioPlaylistId", audioPlaylistId) }
+            actions(*defaultAlbumActions.toTypedArray())
         }
     }
 

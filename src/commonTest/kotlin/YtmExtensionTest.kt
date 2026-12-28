@@ -56,6 +56,7 @@ class YtmExtensionTest {
             assertTrue(Capability.SearchFeed in extension.capabilities)
             assertTrue(Capability.TrackStream in extension.capabilities)
             assertTrue(Capability.Like in extension.capabilities)
+            assertTrue(Capability.Save in extension.capabilities)
             assertTrue(Capability.Share in extension.capabilities)
         }
     }
@@ -129,6 +130,7 @@ class YtmExtensionTest {
         assertEquals("UCuAXFkgsw1L7xaCfnd5JJOw", parsed.artists.single().id)
         assertEquals("Rick Astley", parsed.artists.single().name)
         assertTrue(ItemAction.Like in parsed.actions)
+        assertTrue(ItemAction.Save in parsed.actions)
     }
 
     @Test
