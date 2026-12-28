@@ -49,7 +49,8 @@ internal fun extractContinuation(sectionList: JsonObject?): String? {
         ?.firstOrNull()?.asObj()?.obj("nextContinuationData")?.str("continuation")
         ?.takeIf { it.isNotBlank() }
         ?.let { return it }
-    sectionList.arr("contents")?.lastOrNull()?.asObj()
+    // appendContinuationItemsAction pages carry their rows under continuationItems, not contents.
+    (sectionList.arr("contents") ?: sectionList.arr("continuationItems"))?.lastOrNull()?.asObj()
         ?.obj("continuationItemRenderer")?.obj("continuationEndpoint")
         ?.obj("continuationCommand")?.str("token")
         ?.takeIf { it.isNotBlank() }

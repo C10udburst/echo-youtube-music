@@ -187,6 +187,19 @@ class YtmStreamingReliabilityTest {
         } }
         """.trimIndent()
 
+    /**
+     * Page-1 token for the playlist, captured live from WEB_REMIX on 2026-12: position 104,
+     * inner fields 2/3/35, percent-encoded params. Rewriting it to 204 answered 100 fresh rows.
+     */
+    private val livePageOneToken =
+        "4qmFsgKHARIkVkxQTHB4dU9lRWkweUNRdGdlOUpVQk9ILS1feXFnLWpVbTRoGjplaDVRVkRwRFIyZHBSVVZGTTA0d1VrUk9hbEpGVWtST1FrMVVTVE5TVkdPU0FRTUl1Z1R3QVFBJTNEmgIiUExweHVPZUVpMHlDUXRnZTlKVUJPSC0tX3lxZy1qVW00aA%3D%3D"
+
+    /**
+     * Token carried by the trailing continuationItemRenderer of the captured page-2 response.
+     */
+    private val livePageThreeToken =
+        "4qmFsgKFARIkVkxQTHB4dU9lRWkweUNRdGdlOUpVQk9ILS1feXFnLWpVbTRoGjhlaDlRVkRwRFRsRkNTV2hCZVU5VldUVk5WVTVDVFZSTk5WSkVUWGxTUlZFMWtnRURDTG9FOEFFQZoCIlBMcHh1T2VFaTB5Q1F0Z2U5SlVCT0gtLV95cWctalVtNGg%3D"
+
     private fun shelfPage(items: List<String>, continuation: String?): String = buildString {
         append("""{ "continuationContents": { "musicPlaylistShelfContinuation": { "contents": [""")
         append(items.joinToString(","))
@@ -222,6 +235,81 @@ class YtmStreamingReliabilityTest {
         val result = YtmPagination.fetchPlaylistPageAhead({ poisoned }, firstPage)
         assertEquals(50, result.items.size)
         assertEquals(sampleToken, result.nextCursor)
+    }
+
+    /**
+     * Rows of a real playlist page 2, trimmed to the fields the parsers read; captured live
+     * from WEB_REMIX 2026-12 under onResponseReceivedActions[].appendContinuationItemsAction.
+     */
+    private fun realRow(videoId: String, title: String, artist: String, duration: String) =
+        """
+        { "musicResponsiveListItemRenderer": {
+            "playlistItemData": { "videoId": "$videoId" },
+            "fixedColumns": [ { "musicResponsiveListItemFixedColumnRenderer": { "text": { "runs": [ { "text": "$duration" } ] } } } ],
+            "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "$title",
+                    "navigationEndpoint": { "watchEndpoint": { "videoId": "$videoId" } } } ] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [ { "text": "$artist",
+                    "navigationEndpoint": { "browseEndpoint": { "browseId": "UCtest",
+                      "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ARTIST" } } } } } ] } } }
+            ]
+        } }
+        """.trimIndent()
+
+    /**
+     * The response shape continuation pages actually arrive in (verified live): the rows sit
+     * under appendContinuationItemsAction.continuationItems with a trailing continuation item.
+     */
+    private fun appendPage(items: List<String>, trailingToken: String?): String = buildString {
+        append("""{ "onResponseReceivedActions": [ { "appendContinuationItemsAction": { "continuationItems": [""")
+        append(items.joinToString(","))
+        if (trailingToken != null) {
+            append(
+                """, { "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand":
+                    { "token": "$trailingToken", "request": "CONTINUATION_REQUEST_TYPE_BROWSE" } } } }""",
+            )
+        }
+        append("] } } ] }")
+    }
+
+    @Test
+    fun parsesPagesWrappedInAppendContinuationActions() {
+        val page = json(
+            appendPage(
+                listOf(
+                    realRow("A0F9lh8TiSM", "Midnight Train to Georgia (Official Audio)", "Gladys Knight & The Pips", "4:39"),
+                    realRow("SkypZuY6ZvA", "Night Fever", "Bee Gees", "4:21"),
+                ),
+                livePageThreeToken,
+            ),
+        )
+        val parsed = parseListTracks(page)
+        assertEquals(listOf("A0F9lh8TiSM", "SkypZuY6ZvA"), parsed.items.map { it.id })
+        assertEquals("Gladys Knight & The Pips", parsed.items[0].artists.firstOrNull()?.name)
+        assertEquals(livePageThreeToken, parsed.nextCursor)
+    }
+
+    @Test
+    fun playlistPageAheadMergesAppendContinuationActionPages() = runTest(timeout = 30.seconds) {
+        val firstItems = (0 until 50).map { itemJson("v$it") }
+        val firstPage = parseListTracks(json(shelfPage(firstItems, livePageOneToken)))
+        val aheadPage = json(appendPage(listOf(itemJson("v50"), itemJson("v51")), "NEXT_TOKEN"))
+        val result = YtmPagination.fetchPlaylistPageAhead({ aheadPage }, firstPage)
+        assertEquals(52, result.items.size)
+        assertEquals("v50", result.items[50].id)
+        assertEquals("NEXT_TOKEN", result.nextCursor)
+    }
+
+    @Test
+    fun rewritesTheTokenShapeServedLive() {
+        assertEquals(104L, YtmContinuation.position(livePageOneToken))
+        // The rewritten token below answered 100 fresh rows when posted to browse live.
+        val moved = YtmContinuation.at(livePageOneToken, 204)
+        assertEquals(
+            "4qmFsgJlEiRWTFBMcHh1T2VFaTB5Q1F0Z2U5SlVCT0gtLV95cWctalVtNGgaGGVnZFFWRHBEVFhkQ2tnRURDTG9FOEFFQZoCIlBMcHh1T2VFaTB5Q1F0Z2U5SlVCT0gtLV95cWctalVtNGg%3D",
+            moved,
+        )
+        assertEquals(204L, moved?.let { YtmContinuation.position(it) })
     }
 
     @Test

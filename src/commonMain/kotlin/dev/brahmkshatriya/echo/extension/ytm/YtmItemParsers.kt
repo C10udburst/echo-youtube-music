@@ -263,13 +263,21 @@ internal fun parseListTracks(root: JsonObject, parentAlbum: Album? = null): Feed
         ?: root.obj("continuationContents")?.obj("musicShelfContinuation")
         ?: root.obj("continuationContents")?.obj("sectionListContinuation")
 
-    val shelf = contShelf
-        ?: (secondary ?: primary)?.arr("contents")?.firstNotNullOfOrNull { el ->
-            val o = el.asObj() ?: return@firstNotNullOfOrNull null
-            o.obj("musicPlaylistShelfRenderer") ?: o.obj("musicShelfRenderer")
-        }
+    // Continuation pages arrive wrapped: onResponseReceivedActions[].appendContinuationItemsAction
+    // carries the rows under continuationItems (verified live on WEB_REMIX, 2026-12).
+    val appended = root.arr("onResponseReceivedActions")?.firstNotNullOfOrNull { el ->
+        el.asObj()?.obj("appendContinuationItemsAction")
+    }
+    val browseShelf = (secondary ?: primary)?.arr("contents")?.firstNotNullOfOrNull { el ->
+        val o = el.asObj() ?: return@firstNotNullOfOrNull null
+        o.obj("musicPlaylistShelfRenderer") ?: o.obj("musicShelfRenderer")
+    }
 
-    val items = shelf?.arr("contents")?.mapIndexedNotNull { idx, el ->
+    val rows = contShelf?.arr("contents")
+        ?: appended?.arr("continuationItems")
+        ?: browseShelf?.arr("contents")
+
+    val items = rows?.mapIndexedNotNull { idx, el ->
         val renderer = el.asObj()?.obj("musicResponsiveListItemRenderer") ?: return@mapIndexedNotNull null
         val media = parseResponsiveItem(renderer) as? Track ?: return@mapIndexedNotNull null
         if (parentAlbum != null) {
@@ -284,7 +292,8 @@ internal fun parseListTracks(root: JsonObject, parentAlbum: Album? = null): Feed
         }
     }.orEmpty()
 
-    val next = extractContinuation(shelf) ?: extractContinuation(secondary ?: primary)
+    val next = extractContinuation(contShelf ?: appended ?: browseShelf)
+        ?: extractContinuation(secondary ?: primary)
     return items.toFeedPage(nextCursor = next)
 }
 
