@@ -59,10 +59,17 @@ internal object YtmParsers {
         return url.toImageSource()
     }
 
+    // PLAN C8: only accept real m:ss / h:mm:ss shapes so stray numbers (years,
+    // track counts) are never parsed as durations.
+    private val durationShape = Regex("""^\d{1,3}(:\d{1,2}){1,2}$""")
+
+    fun isDurationText(text: String?): Boolean =
+        text != null && durationShape.matches(text.trim())
+
     fun parseDurationMs(text: String?): Long? {
-        if (text.isNullOrBlank()) return null
-        val parts = text.trim().split(":").mapNotNull { it.toLongOrNull() }
-        if (parts.isEmpty() || parts.size > 3) return null
+        val trimmed = text?.trim().orEmpty()
+        if (!isDurationText(trimmed)) return null
+        val parts = trimmed.split(":").map { it.toLong() }
         var seconds = 0L
         for (p in parts) seconds = seconds * 60L + p
         return seconds * 1000L
@@ -406,11 +413,12 @@ internal object YtmParsers {
         } == true
 
         val artists = extractArtistsFromRuns(subtitleRuns)
-        val durationMs = parseDurationMs(
-            obj.arr("fixedColumns")?.firstOrNull()?.asObj()
-                ?.obj("musicResponsiveListItemFixedColumnRenderer")?.obj("text")?.let(::extractText)
-                ?: extractRuns(subtitleRuns).lastOrNull()?.str("text")
-        )
+        // PLAN C8: fixedColumns[0] is not always a duration (dates, indices, play
+        // counts); validate the m:ss shape and fall back to subtitle runs.
+        val fixedColumnText = obj.arr("fixedColumns")?.firstOrNull()?.asObj()
+            ?.obj("musicResponsiveListItemFixedColumnRenderer")?.obj("text")?.let(::extractText)
+        val durationMs = parseDurationMs(fixedColumnText)
+            ?: parseDurationMs(extractRuns(subtitleRuns).lastOrNull()?.str("text"))
         val albumRef = extractAlbumFromRuns(subtitleRuns)
 
         if (videoId != null && (browse == null || pageType == null || pageType.contains("MUSIC_VIDEO"))) {
@@ -680,8 +688,13 @@ internal object YtmParsers {
     }
 
     fun extractSyncedLyrics(browseRoot: JsonObject): Lyrics.Line? {
-        val model = findObjectByKey(browseRoot, "timedLyricsModel") ?: return null
-        val data = model.obj("lyricsData")?.arr("timedLyricsData") ?: return null
+        // PLAN C5: tolerate both the timedLyricsModel wrapper and a bare lyricsData
+        // so a profile response-shape change doesn't kill synced lyrics entirely.
+        val data = findObjectByKey(browseRoot, "timedLyricsModel")
+            ?.obj("lyricsData")?.arr("timedLyricsData")
+            ?: browseRoot.obj("lyricsData")?.arr("timedLyricsData")
+            ?: findObjectByKey(browseRoot, "lyricsData")?.arr("timedLyricsData")
+            ?: return null
         val lines = data.mapNotNull { el ->
             val obj = el.asObj() ?: return@mapNotNull null
             val text = obj.str("lyricLine") ?: return@mapNotNull null
@@ -752,12 +765,33 @@ internal object YtmParsers {
                 sampleRate = sampleRate,
                 contentLength = contentLength,
                 userAgent = userAgent,
+                rawMimeType = mime,
             )
         }
-        // Prefer Opus (audio/webm): YouTube's AAC (audio/mp4) adaptive streams fail in Echo's desktop player.
-        val opusOnly = all.filter { it.mimeType.contains("webm", ignoreCase = true) }
-        val chosen = if (opusOnly.isNotEmpty()) opusOnly else all
-        return chosen.sortedByDescending { it.bitrate }
+        // PLAN C6: prefer Opus (audio/webm) but never drop AAC wholesale — if the
+        // webm streams turn out broken, AAC formats remain as fallbacks.
+        return all.sortedWith(
+            compareByDescending<YtmAudioFormat> { it.mimeType.contains("webm", ignoreCase = true) }
+                .thenByDescending { it.bitrate }
+        )
+    }
+
+    /** Extract the codecs parameter (e.g. `opus`, `mp4a.40.2`) from a raw mimeType. */
+    fun codecFromMime(mime: String?): String? {
+        if (mime.isNullOrBlank()) return null
+        val match = Regex("""codecs="?([^";,\s]+)""").find(mime) ?: return null
+        return match.groupValues[1].lowercase()
+    }
+
+    /** Human-readable codec name for user-facing streamable labels. */
+    fun codecLabel(mime: String?): String? = when (val codecs = codecFromMime(mime)) {
+        null -> null
+        "opus" -> "OPUS"
+        "vorbis" -> "VORBIS"
+        "flac" -> "FLAC"
+        "ec-3" -> "EC3"
+        "ac-3" -> "AC3"
+        else -> if (codecs.startsWith("mp4a")) "AAC" else codecs.uppercase()
     }
 
     private fun mapVideoType(musicVideoType: String?): Track.Type = when (musicVideoType) {
@@ -797,6 +831,7 @@ internal object YtmParsers {
                     qualityLabel = qualityLabel,
                     isMuxed = isMuxed,
                     userAgent = userAgent,
+                    rawMimeType = mimeRaw,
                 )
             }
         }
@@ -834,7 +869,9 @@ internal object YtmParsers {
         }
         val audioStreamables = audioFormats.map { fmt ->
             val kbps = (fmt.bitrate / 1000).coerceAtLeast(1)
-            val codec = if (fmt.mimeType.contains("webm")) "OPUS" else "AAC"
+            // PLAN C6: label from the actual codecs parameter, not just the container.
+            val codec = YtmParsers.codecLabel(fmt.rawMimeType)
+                ?: if (fmt.mimeType.contains("webm")) "OPUS" else "AAC"
             Streamable(
                 id = "itag_${fmt.itag}",
                 kind = Streamable.Kind.Audio,
@@ -855,6 +892,7 @@ internal object YtmParsers {
         val videoStreamables = videoFormats.mapNotNull { fmt ->
             val resLabel = fmt.qualityLabel ?: if (fmt.height > 0) "${fmt.height}p" else "Video"
             val container = if (fmt.mimeType.contains("mp4")) "MP4" else "WEBM"
+            val videoCodec = YtmParsers.codecLabel(fmt.rawMimeType)
             val isMerged = !fmt.isMuxed
             if (isMerged && bestAudio == null) return@mapNotNull null
             val extras = buildMap {
@@ -874,7 +912,7 @@ internal object YtmParsers {
                 id = "v_itag_${fmt.itag}",
                 kind = Streamable.Kind.Video,
                 quality = fmt.height.coerceAtLeast(1),
-                label = "$resLabel ($container)",
+                label = if (videoCodec != null) "$resLabel ($videoCodec · $container)" else "$resLabel ($container)",
                 mimeType = fmt.mimeType,
                 bitrate = fmt.bitrate,
                 extras = extras,
