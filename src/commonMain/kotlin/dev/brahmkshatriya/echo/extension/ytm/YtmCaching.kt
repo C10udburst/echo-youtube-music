@@ -44,6 +44,21 @@ internal suspend fun cachedJsonObject(
     ttlMillis: Long,
     authState: Boolean,
     fetch: suspend () -> JsonObject,
+): JsonObject = cachedJsonObjectIf(cache, json, cacheKey, ttlMillis, authState, { true }, fetch)
+
+/**
+ * Like [cachedJsonObject], but stores the answer only when [worthCaching] accepts it. A refusal
+ * or a shape YouTube changed parses as an empty page, and caching that would blank the screen
+ * for the whole TTL; declining to store it makes the next open retry instead.
+ */
+internal suspend fun cachedJsonObjectIf(
+    cache: YtmResponseCache,
+    json: Json,
+    cacheKey: String,
+    ttlMillis: Long,
+    authState: Boolean,
+    worthCaching: (JsonObject) -> Boolean,
+    fetch: suspend () -> JsonObject,
 ): JsonObject {
     val key = "r_${Sha1.hex("$cacheKey|$authState")}"
     val cached = cache.get(key, ttlMillis)
@@ -52,7 +67,9 @@ internal suspend fun cachedJsonObject(
             ?.let { return it }
     }
     val fresh = fetch()
-    runCatching { cache.put(key, json.encodeToString(JsonObject.serializer(), fresh)) }
+    if (worthCaching(fresh)) {
+        runCatching { cache.put(key, json.encodeToString(JsonObject.serializer(), fresh)) }
+    }
     return fresh
 }
 

@@ -183,17 +183,20 @@ internal suspend fun albumRadioSeed(
     api: InnerTubeClient,
     album: dev.brahmkshatriya.echo.models.Album,
 ): Pair<String, String?> {
-    val root = runCatching { api.browse(browseId = album.id) }.getOrNull()
-    if (root != null) {
-        extractAlbumAudioPlaylistId(root)?.let { audioPlaylist ->
-            return radioMixId("RDAMPL", audioPlaylist) to null
-        }
-        val firstTrack = parseListTracks(root).items.firstOrNull()
-        if (firstTrack != null) {
-            return "RDAMVM${firstTrack.id}" to firstTrack.id
-        }
+    // Deliberately un-caught: a failed browse (HTTP, auth, shape) must reach the user with its
+    // own reason instead of collapsing into a generic "failed to seed".
+    val root = api.browse(browseId = album.id)
+    extractAlbumAudioPlaylistId(root)?.let { audioPlaylist ->
+        return radioMixId("RDAMPL", audioPlaylist) to null
     }
-    throw EchoError.Network(message = "Failed to seed radio for album ${album.id}").asException()
+    val firstTrack = parseListTracks(root).items.firstOrNull()
+    if (firstTrack != null) {
+        return "RDAMVM${firstTrack.id}" to firstTrack.id
+    }
+    throw EchoError.Custom(
+        "radio_seed",
+        "YouTube Music returned no playable track to seed a radio from for album ${album.id}",
+    ).asException()
 }
 
 /**
@@ -204,12 +207,15 @@ internal suspend fun artistRadioSeed(
     api: InnerTubeClient,
     artist: dev.brahmkshatriya.echo.models.Artist,
 ): Pair<String, String?> {
-    val root = runCatching { api.browse(browseId = artist.id) }.getOrNull()
-    val firstTrack = root?.let { parseListTracks(it).items.firstOrNull() }
+    val root = api.browse(browseId = artist.id)
+    val firstTrack = parseListTracks(root).items.firstOrNull()
     if (firstTrack != null) {
         return "RDAMVM${firstTrack.id}" to firstTrack.id
     }
-    throw EchoError.Network(message = "Failed to seed radio for artist ${artist.id}").asException()
+    throw EchoError.Custom(
+        "radio_seed",
+        "YouTube Music returned no playable track to seed a radio from for artist ${artist.id}",
+    ).asException()
 }
 
 /** Artist avatars change rarely; memoise them a week so repeat detail views skip the browse. */

@@ -40,6 +40,7 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
     val cacheJson = deps.cacheJson
+    val logger = deps.logger
 
     tracks {
         load { partial ->
@@ -172,7 +173,9 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
                     }
                     // Manifest URLs expire (~6h) like googlevideo URLs; re-resolve, but a
                     // stale manifest still beats nothing.
-                    val fresh = runCatching { api.resolveStreamableUrl(track.id, streamable.id) }.getOrNull()
+                    val fresh = runCatching { api.resolveStreamableUrl(track.id, streamable.id) }
+                        .onFailure { logger.warn("Re-resolving the stale HLS manifest for ${track.id} failed: ${it.message}") }
+                        .getOrNull()
                     if (fresh != null) {
                         return@stream fresh.url.toStreamMedia(
                             headers = hlsHeaders,
@@ -201,7 +204,9 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
                 }
                 // Googlevideo URLs expire (~6h); re-resolve for queues played much later.
                 // If re-resolution fails, the stale URL still beats nothing.
-                val fresh = runCatching { api.resolveStreamableUrl(track.id, streamable.id) }.getOrNull()
+                val fresh = runCatching { api.resolveStreamableUrl(track.id, streamable.id) }
+                    .onFailure { logger.warn("Re-resolving the expired stream URL for ${track.id} failed: ${it.message}") }
+                    .getOrNull()
                 if (fresh != null) {
                     return@stream fresh.url.toStreamMedia(
                         headers = mapOf("User-Agent" to fresh.userAgent),
@@ -216,7 +221,6 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
                 )
             }
             val resolved = api.resolveMediaFormats(track.id)
-                ?: throw EchoError.Custom("no_stream", "Stream unavailable for ${track.id}").asException()
             val chosen = resolved.audioFormats.firstOrNull { "itag_${it.itag}" == streamable.id }
                 ?: resolved.audioFormats.firstOrNull()
                 ?: throw EchoError.Custom("no_stream", "Stream unavailable for ${track.id}").asException()

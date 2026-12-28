@@ -158,13 +158,45 @@ internal class InnerTubeClient(
         return response.status.value to root
     }
 
+    /**
+     * [postWithStatus] for data endpoints, turning a non-2xx into an error. The player endpoint
+     * keeps the raw status because its fallback chain reads it to tell a client refusal apart
+     * from a network failure; every other endpoint would otherwise hand its error envelope to a
+     * parser that reports "no rows" and the screen silently renders empty.
+     */
     internal suspend fun post(
         endpoint: String,
         body: JsonObject,
         profile: YtmClientProfile? = null,
         continuation: String? = null,
         anonymous: Boolean = false,
-    ): JsonObject = postWithStatus(endpoint, body, profile, continuation, anonymous).second
+    ): JsonObject {
+        val (status, root) = postWithStatus(endpoint, body, profile, continuation, anonymous)
+        if (status !in 200..299) throw httpFailure(status, root, endpoint)
+        return root
+    }
+
+    /** Maps an InnerTube HTTP failure to a user-facing error, keeping YouTube's own message. */
+    private fun httpFailure(status: Int, root: JsonObject, endpoint: String): Exception {
+        val detail = root.obj("error")?.str("message")
+            ?: root.obj("error")?.str("status")
+        val suffix = detail?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        return when (status) {
+            401, 403 -> if (isAuthenticated) {
+                EchoError.LoginRequired.asException(
+                    "YouTube Music rejected the session (HTTP $status$suffix); please sign in again",
+                )
+            } else {
+                EchoError.Network(message = "YouTube Music refused a $endpoint request (HTTP $status$suffix)").asException()
+            }
+            429 -> EchoError.RateLimited().asException(
+                "YouTube is rate-limiting $endpoint requests; try again shortly",
+            )
+            else -> EchoError.Network(
+                message = "YouTube Music answered HTTP $status for $endpoint$suffix",
+            ).asException()
+        }
+    }
 
     suspend fun browse(
         browseId: String? = null,
@@ -371,20 +403,22 @@ internal class InnerTubeClient(
      * Send listening history back to Google: GET the player response's
      * `playbackTracking.videostatsPlaybackUrl.baseUrl` (ping data must come from the track's
      * extras, captured from the same client that issued it — limusic `register_playback`).
-     * No-op when signed out or the ping data is missing; returns true on a 2xx answer.
+     * Returns null when there is nothing to ping (signed out, or the track carries no ping
+     * data), true on a 2xx answer, and false when YouTube rejected the ping — the caller logs
+     * that last case loudly, so "did not try" must never be confused with "was refused".
      */
-    internal suspend fun sendListeningHistoryPing(trackExtras: Map<String, String>): Boolean {
+    internal suspend fun sendListeningHistoryPing(trackExtras: Map<String, String>): Boolean? {
         val baseUrl = trackExtras[YtmHistoryExtras.PLAYBACK_URL]
         val cpn = trackExtras[YtmHistoryExtras.CPN]
-        if (baseUrl.isNullOrBlank() || cpn.isNullOrBlank()) return false
-        if (!isAuthenticated) return false
+        if (baseUrl.isNullOrBlank() || cpn.isNullOrBlank()) return null
+        if (!isAuthenticated) return null
         val clientName = trackExtras[YtmHistoryExtras.CLIENT]
             ?.takeIf { it.isNotBlank() } ?: YtmClients.WEB_REMIX.clientName
         val profile =
             YtmClients.ALL.firstOrNull { it.clientName == clientName } ?: YtmClients.WEB_REMIX
         val userAgent = trackExtras[YtmHistoryExtras.USER_AGENT]
             ?.takeIf { it.isNotBlank() } ?: profile.userAgent
-        val url = buildPlaybackPingUrl(baseUrl, clientName, cpn) ?: return false
+        val url = buildPlaybackPingUrl(baseUrl, clientName, cpn) ?: return null
         val response = http.get(url) {
             header("User-Agent", userAgent)
             header("Origin", YtmClients.ORIGIN)

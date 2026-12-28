@@ -11,6 +11,7 @@ import dev.brahmkshatriya.echo.models.AuthResult
 import dev.brahmkshatriya.echo.models.ChoiceOption
 import dev.brahmkshatriya.echo.models.DeepLinkTarget
 import dev.brahmkshatriya.echo.models.EchoError
+import dev.brahmkshatriya.echo.models.EchoException
 import dev.brahmkshatriya.echo.models.FormField
 import dev.brahmkshatriya.echo.models.Lyrics
 import dev.brahmkshatriya.echo.models.QuickSearchItem
@@ -39,6 +40,8 @@ import kotlinx.serialization.json.put
 internal fun EchoScope<StandardFeedItem>.ytmTracker(deps: YtmDeps) {
     val api = deps.api
     val logger = deps.logger
+    val cache = deps.cache
+    val cacheJson = deps.cacheJson
 
     tracker {
         mark {
@@ -49,13 +52,18 @@ internal fun EchoScope<StandardFeedItem>.ytmTracker(deps: YtmDeps) {
                 if (!canReportListeningHistory(deps.sendListeningHistory(), api.isAuthenticated)) {
                     return@handle
                 }
-                val reported = runCatching {
+                // null = nothing to ping (no ping data on this track), so only a rejection is loud.
+                val sent = runCatching {
                     api.sendListeningHistoryPing(details.track.extras)
                 }.onFailure {
-                    logger.warn("Failed to send listening history for ${details.track.id}")
-                }.getOrDefault(false)
-                if (!reported) {
-                    logger.debug("Listening history ping skipped for ${details.track.id}")
+                    logger.warn(
+                        "Failed to send listening history for ${details.track.id}: ${it.message}",
+                    )
+                }.getOrNull()
+                if (sent == false) {
+                    logger.warn(
+                        "YouTube Music rejected the listening history ping for ${details.track.id}",
+                    )
                 }
             }
         }
@@ -66,6 +74,7 @@ internal fun EchoScope<StandardFeedItem>.ytmLyrics(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
     val cacheJson = deps.cacheJson
+    val logger = deps.logger
     val captionsEnabled = deps.useCaptionsAsLyrics
 
     lyrics {
@@ -109,9 +118,17 @@ internal fun EchoScope<StandardFeedItem>.ytmLyrics(deps: YtmDeps) {
             // auto-generated caption tracks (ASR ones are word-level).
             val videoId = lyr.extras["videoId"]
             if (videoId != null && captionsEnabled()) {
-                val caption = runCatching {
+                // Sign-in problems must reach the host; only caption-specific failures fall through.
+                val caption = try {
                     loadCaptionLyrics(api, cache, cacheJson, lyr.id, videoId)
-                }.getOrNull()
+                } catch (e: EchoException) {
+                    if (e.error is EchoError.LoginRequired) throw e
+                    logger.debug("Caption lyrics unavailable for ${lyr.id}: ${e.message}")
+                    null
+                } catch (e: Exception) {
+                    logger.debug("Caption lyrics unavailable for ${lyr.id}: ${e.message}")
+                    null
+                }
                 if (caption != null) {
                     return@load lyr.copy(subtitle = caption.second, content = caption.first)
                 }

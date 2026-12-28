@@ -56,7 +56,10 @@ internal fun EchoScope<StandardFeedItem>.ytmAlbums(deps: YtmDeps) {
                 api.browse(continuation = cursor)
             } else {
                 // "album:" is the canonical browse cache key; shares load's response.
-                cachedJsonObject(cache, cacheJson, "album:${a.id}", TTL_BROWSE_MS, api.isAuthenticated) {
+                cachedJsonObjectIf(
+                    cache, cacheJson, "album:${a.id}", TTL_BROWSE_MS, api.isAuthenticated,
+                    { parseListTracks(it).items.isNotEmpty() },
+                ) {
                     api.browse(browseId = a.id)
                 }
             }
@@ -178,7 +181,10 @@ internal fun EchoScope<StandardFeedItem>.ytmPlaylists(deps: YtmDeps) {
                 api.browse(continuation = cursor)
             } else {
                 val browseId = normalizePlaylistBrowseId(pl.id)
-                cachedJsonObject(cache, cacheJson, "playlist:$browseId", TTL_BROWSE_MS, api.isAuthenticated) {
+                cachedJsonObjectIf(
+                    cache, cacheJson, "playlist:$browseId", TTL_BROWSE_MS, api.isAuthenticated,
+                    { parseListTracks(it).items.isNotEmpty() },
+                ) {
                     api.browse(browseId = browseId)
                 }
             }
