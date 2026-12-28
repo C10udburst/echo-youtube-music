@@ -14,6 +14,8 @@ echoExtensionRepo {
     extension("ytm") {
         name = "YouTube Music"
         description = "Stream songs, albums, artists, playlists, radio, and lyrics from YouTube Music"
+        // D2: icon shipped from src/commonMain/resources/assets (plugin asset root).
+        icon = "assets/icon.png"
         tags("music", "streaming", "youtube", "ytm")
 
         permissions {
