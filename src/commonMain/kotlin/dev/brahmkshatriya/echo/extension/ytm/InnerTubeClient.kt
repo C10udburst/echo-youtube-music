@@ -69,6 +69,25 @@ internal object YtmClients {
         platform = "MOBILE",
     )
 
+    // YouTube iOS (iPhone). NOTE: the InnerTube clientName is "IOS" — the literal "IPHONE"
+    // is rejected by InnerTube with HTTP 400 INVALID_ARGUMENT (verified live 2026-12), so this
+    // profile carries clientName "IOS" under the id "iphone". It is the identity that serves HLS
+    // (streamingData.hlsManifestUrl) to anonymous requests; its adaptiveFormats are SABR-only
+    // (no plain url / signatureCipher), so the HLS manifest is its only playable output. Profile
+    // matched to MetrolistGroup/innertubex YouTubeClient.IOS.
+    val IPHONE = YtmClientProfile(
+        id = "iphone",
+        clientName = "IOS",
+        clientVersion = "21.26.4",
+        clientId = "5",
+        userAgent = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        osName = "iPhone",
+        osVersion = "18.3.2.22D82",
+        deviceMake = "Apple",
+        deviceModel = "iPhone16,2",
+        includeUserAgentInContext = true,
+    )
+
     val VISIONOS = YtmClientProfile(
         id = "visionos",
         clientName = "VISIONOS",
@@ -122,12 +141,17 @@ internal object YtmClients {
         VISIONOS,
         ANDROID_VR_1_65_10,
         ANDROID_VR_1_61_48,
+        IPHONE,
     )
 
+    // IPHONE (HLS) sits after the plain-URL clients and before WEB_REMIX (the ciphered last
+    // resort): when every direct client refuses, an HLS manifest still plays where WEB_REMIX's
+    // ciphered formats cannot be deciphered.
     val PLAYER_FALLBACKS: List<YtmClientProfile> = listOf(
         VISIONOS,
         ANDROID_VR_1_65_10,
         ANDROID_VR_1_61_48,
+        IPHONE,
     )
 
     /** Full resolver order: the no-login clients first, WEB_REMIX as the last resort (B2). */
@@ -519,8 +543,11 @@ internal class InnerTubeClient(
             }
             val audio = YtmParsers.extractAudioFormats(root, profile.userAgent)
             val video = YtmParsers.extractVideoFormats(root, profile.userAgent)
+            // HLS is the playable output of SABR-only clients (IPHONE) and a complement for
+            // clients that also serve plain URLs (VISIONOS answers with both).
+            val hls = YtmParsers.extractHlsFormats(root, profile.userAgent)
             val ciphered = YtmParsers.countCipheredFormats(root)
-            if (audio.isEmpty() && video.isEmpty()) {
+            if (audio.isEmpty() && video.isEmpty() && hls.isEmpty()) {
                 attempts += YtmClientAttempt(
                     profile.id, profile.clientName, null, status, null, cipheredFormats = ciphered,
                 )
@@ -532,6 +559,7 @@ internal class InnerTubeClient(
                 playerRoot = root,
                 audioFormats = audio,
                 videoFormats = video,
+                hlsFormats = upgradeHlsToAudioRendition(hls, profile.userAgent),
                 clientName = profile.clientName,
                 resolvedAtMs = nowMs,
                 expiresAtMs = expiresAtMs,
@@ -539,6 +567,33 @@ internal class InnerTubeClient(
             )
         }
         throw mapResolveFailure(videoId, attempts)
+    }
+
+    /** Best-effort plain GET (reads an HLS master manifest); null on any failure. */
+    private suspend fun fetchText(url: String, userAgent: String): String? = runCatching {
+        http.get(url) {
+            header("User-Agent", userAgent)
+            header("Origin", YtmClients.ORIGIN)
+            header("Referer", YtmClients.REFERER)
+        }.bodyAsText()
+    }.getOrNull()
+
+    /**
+     * Prefers an audio-only HLS rendition over the muxed master ("audio-only HLS when
+     * available"): the rendition URLs live only inside the master manifest, so this fetches it
+     * (best-effort, one round trip per resolve, cached with the player envelope). Any failure —
+     * network, parse, or a master with no audio group — keeps the muxed master, so playback is
+     * never worse than handing over the master directly.
+     */
+    private suspend fun upgradeHlsToAudioRendition(
+        hls: List<YtmHlsFormat>,
+        userAgent: String,
+    ): List<YtmHlsFormat> {
+        if (hls.isEmpty()) return hls
+        val master = hls.first().url
+        val text = fetchText(master, userAgent) ?: return hls
+        val rendition = YtmParsers.extractHlsAudioRendition(text, userAgent) ?: return hls
+        return listOf(rendition)
     }
 
     /**
@@ -582,6 +637,12 @@ internal class InnerTubeClient(
                 ?: resolved.videoFormats.firstOrNull()
                 ?: throw EchoError.Custom("no_stream", "Video unavailable for $videoId").asException()
             return YtmStreamUrl(fmt.url, fmt.userAgent)
+        }
+        if (streamableId.startsWith("hls_")) {
+            val hls = resolved.hlsFormats.firstOrNull { YtmParsers.hlsStreamableId(it) == streamableId }
+                ?: resolved.hlsFormats.firstOrNull()
+                ?: throw EchoError.Custom("no_stream", "HLS stream unavailable for $videoId").asException()
+            return YtmStreamUrl(hls.url, hls.userAgent)
         }
         val itag = streamableId.removePrefix("itag_").toIntOrNull()
         val fmt = resolved.audioFormats.firstOrNull { it.itag == itag }
@@ -676,10 +737,27 @@ internal data class YtmVideoFormat(
     val rawMimeType: String = mimeType,
 )
 
+/**
+ * An HLS (.m3u8) stream from a player response. SABR-only clients (IPHONE) expose just the
+ * master manifest; [YtmParsers.extractHlsAudioRendition] narrows that to an audio-only media
+ * playlist when one is available. [mimeType] is the manifest type the Echo host maps to
+ * [dev.brahmkshatriya.echo.models.StreamMedia.Http.Format.Hls] playback.
+ */
+internal data class YtmHlsFormat(
+    val url: String,
+    val mimeType: String,
+    val userAgent: String,
+    val itag: Int? = null,
+    val isAudioOnly: Boolean = false,
+    val bitrate: Int = 0,
+)
+
 internal data class YtmResolvedMedia(
     val playerRoot: JsonObject,
     val audioFormats: List<YtmAudioFormat>,
     val videoFormats: List<YtmVideoFormat>,
+    /** HLS (.m3u8) manifests from this resolve — the iOS client's output and a complement elsewhere. */
+    val hlsFormats: List<YtmHlsFormat> = emptyList(),
     val clientName: String = "UNKNOWN",
     val resolvedAtMs: Long = 0L,
     /** Wall-clock ms when the stream URLs in [playerRoot] expire, when YouTube said (B4). */

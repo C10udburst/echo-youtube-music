@@ -28,6 +28,7 @@ import dev.brahmkshatriya.echo.models.toStreamMedia
 import dev.brahmkshatriya.echo.models.track
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -374,7 +375,11 @@ val ytmExtension = extension {
             // underlying resolveMediaFormats falls back across clients and throws a mapped,
             // user-facing error (login/age/region/bot-check/ciphered) when every client fails.
             val resolved = resolveMediaFormatsCached(api, cache, cacheJson, partial.id, TTL_PLAYER_MS)
-            if (resolved.audioFormats.isEmpty() && resolved.videoFormats.isEmpty()) {
+            if (
+                resolved.audioFormats.isEmpty() &&
+                resolved.videoFormats.isEmpty() &&
+                resolved.hlsFormats.isEmpty()
+            ) {
                 val reason = resolved.playerRoot.obj("playabilityStatus")?.str("reason")
                     ?: "No direct audio or video stream available"
                 throw EchoError.Custom("no_stream", reason).asException()
@@ -384,6 +389,7 @@ val ytmExtension = extension {
                 resolved.playerRoot,
                 resolved.audioFormats,
                 resolved.videoFormats,
+                hlsFormats = resolved.hlsFormats,
                 resolvedAtMs = resolved.resolvedAtMs,
                 expiresAtMs = resolved.expiresAtMs,
                 resolvedClientName = resolved.clientName,
@@ -472,6 +478,42 @@ val ytmExtension = extension {
                     ),
                     video = vMedia,
                 )
+            }
+
+            // HLS (.m3u8) streamable: hand the manifest to the host with Format.Hls (which it
+            // maps to application/x-mpegURL playback) plus the UA/Origin/Referer the manifest needs.
+            if (streamable.extras["format"] == "hls") {
+                val hlsHeaders = mapOf(
+                    "User-Agent" to (streamable.extras["ua"] ?: YtmClients.IPHONE.userAgent),
+                    "Origin" to YtmClients.ORIGIN,
+                    "Referer" to YtmClients.REFERER,
+                )
+                val hlsMime = streamable.extras["mime"] ?: HLS_MANIFEST_MIME
+                val cachedHls = streamable.extras["url"]
+                if (!cachedHls.isNullOrBlank()) {
+                    if (!streamIsStale(streamable.extras)) {
+                        return@stream cachedHls.toStreamMedia(
+                            headers = hlsHeaders,
+                            format = StreamMedia.Http.Format.Hls,
+                            mimeType = hlsMime,
+                        )
+                    }
+                    // B4: manifest URLs expire (~6h) like googlevideo URLs; re-resolve, but a
+                    // stale manifest still beats nothing.
+                    val fresh = runCatching { api.resolveStreamableUrl(track.id, streamable.id) }.getOrNull()
+                    if (fresh != null) {
+                        return@stream fresh.url.toStreamMedia(
+                            headers = hlsHeaders,
+                            format = StreamMedia.Http.Format.Hls,
+                            mimeType = hlsMime,
+                        )
+                    }
+                    return@stream cachedHls.toStreamMedia(
+                        headers = hlsHeaders,
+                        format = StreamMedia.Http.Format.Hls,
+                        mimeType = hlsMime,
+                    )
+                }
             }
 
             val cachedUrl = streamable.extras["url"]
@@ -981,6 +1023,7 @@ private suspend fun resolveMediaFormatsCached(
                 playerRoot,
                 YtmParsers.extractAudioFormats(playerRoot, userAgent),
                 YtmParsers.extractVideoFormats(playerRoot, userAgent),
+                hlsFormats = parseCachedHlsFormats(root, userAgent),
                 clientName = root.str("clientName") ?: "UNKNOWN",
                 resolvedAtMs = root.lng("resolvedAtMs") ?: nowEpochMs(),
                 expiresAtMs = root.lng("expiresAtMs"),
@@ -989,7 +1032,11 @@ private suspend fun resolveMediaFormatsCached(
         }
     }
     val resolved = api.resolveMediaFormats(videoId)
-    if (resolved.audioFormats.isNotEmpty() || resolved.videoFormats.isNotEmpty()) {
+    if (
+        resolved.audioFormats.isNotEmpty() ||
+        resolved.videoFormats.isNotEmpty() ||
+        resolved.hlsFormats.isNotEmpty()
+    ) {
         val envelope = buildJsonObject {
             put("userAgent", (api.lastPlayerProfile ?: YtmClients.VISIONOS).userAgent)
             put("clientName", resolved.clientName)
@@ -997,11 +1044,41 @@ private suspend fun resolveMediaFormatsCached(
             put("resolvedAtMs", resolved.resolvedAtMs)
             put("expiresAtMs", resolved.expiresAtMs)
             put("cipheredFormatCount", resolved.cipheredFormatCount)
+            // HLS rendition URLs are not derivable from playerRoot alone, so they ride the envelope.
+            put("hlsFormats", buildJsonArray {
+                resolved.hlsFormats.forEach { fmt ->
+                    add(
+                        buildJsonObject {
+                            put("url", fmt.url)
+                            put("mimeType", fmt.mimeType)
+                            put("userAgent", fmt.userAgent)
+                            fmt.itag?.let { put("itag", it) }
+                            put("isAudioOnly", fmt.isAudioOnly)
+                            put("bitrate", fmt.bitrate)
+                        },
+                    )
+                }
+            })
         }
         cache.put(key, json.encodeToString(JsonObject.serializer(), envelope))
     }
     return resolved
 }
+
+/** Reads the cached [YtmResolvedMedia.hlsFormats] envelope field back (additive; absent = none). */
+private fun parseCachedHlsFormats(root: JsonObject, fallbackUserAgent: String): List<YtmHlsFormat> =
+    root.arr("hlsFormats")?.mapNotNull { el ->
+        val o = el.asObj() ?: return@mapNotNull null
+        val url = o.str("url")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        YtmHlsFormat(
+            url = url,
+            mimeType = o.str("mimeType") ?: HLS_MANIFEST_MIME,
+            userAgent = o.str("userAgent") ?: fallbackUserAgent,
+            itag = o.int("itag"),
+            isAudioOnly = o.str("isAudioOnly")?.toBoolean() ?: false,
+            bitrate = o.int("bitrate") ?: 0,
+        )
+    }.orEmpty()
 
 private const val STREAM_EXPIRY_MARGIN_MS = 10 * 60 * 1000L
 private const val STREAM_MAX_CACHED_AGE_MS = 5 * 60 * 60 * 1000L

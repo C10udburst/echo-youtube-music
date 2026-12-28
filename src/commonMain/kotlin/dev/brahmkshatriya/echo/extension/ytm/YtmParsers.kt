@@ -29,6 +29,13 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 
+/**
+ * Manifest MIME the Echo host maps to HLS playback: `StreamMedia.Http.Format.Hls` resolves to
+ * exactly this string in the host's `StreamMedia.toPlayableSource` (compose branch), and the
+ * extension API docs list it as the HLS `mimeType` hint.
+ */
+internal const val HLS_MANIFEST_MIME = "application/x-mpegURL"
+
 internal object YtmParsers {
     private val defaultTrackActions = setOf(
         ItemAction.Play, ItemAction.Radio, ItemAction.Share, ItemAction.Like, ItemAction.Save,
@@ -929,6 +936,71 @@ internal object YtmParsers {
         )
     }
 
+    /**
+     * HLS (.m3u8) manifests from a player response. SABR-only clients (IPHONE) expose just
+     * `streamingData.hlsManifestUrl`; clients that also serve plain URLs (VISIONOS) expose it
+     * alongside them, so this is both the iOS client's playable output and a complement elsewhere.
+     * The manifest is a multi-variant master; [extractHlsAudioRendition] narrows it to audio-only.
+     */
+    fun extractHlsFormats(playerRoot: JsonObject, userAgent: String): List<YtmHlsFormat> {
+        val manifest = playerRoot.obj("streamingData")
+            ?.str("hlsManifestUrl")
+            ?.takeIf { it.isNotBlank() }
+            ?: return emptyList()
+        return listOf(
+            YtmHlsFormat(
+                url = manifest,
+                mimeType = HLS_MANIFEST_MIME,
+                userAgent = userAgent,
+            ),
+        )
+    }
+
+    // #EXT-X-MEDIA attribute extractor: values are quoted (URI="…", GROUP-ID="234") or bare
+    // (TYPE=AUDIO, DEFAULT=YES), so capture either form.
+    private val hlsMediaAttrRegex = Regex("""([A-Z0-9-]+)=(?:"([^"]*)"|([^",\s]+))""")
+
+    /**
+     * The best audio-only rendition from an HLS master manifest's `#EXT-X-MEDIA:TYPE=AUDIO`
+     * entries. Prefers AAC-LC (group/itag 234) over HE-AAC (233) — the former needs no SBR —
+     * then any audio group. Returns null when the master carries no audio rendition, so the
+     * caller keeps the muxed master instead.
+     */
+    fun extractHlsAudioRendition(masterText: String, userAgent: String): YtmHlsFormat? {
+        val renditions = mutableListOf<Pair<Int, String>>()
+        for (rawLine in masterText.lineSequence()) {
+            val line = rawLine.trim()
+            if (!line.startsWith("#EXT-X-MEDIA:")) continue
+            val attrs = hlsMediaAttrRegex.findAll(line).associate { match ->
+                val key = match.groupValues[1]
+                val value = match.groupValues[2].ifEmpty { match.groupValues[3] }
+                key to value
+            }
+            if (attrs["TYPE"] != "AUDIO") continue
+            val uri = attrs["URI"]?.takeIf { it.isNotBlank() } ?: continue
+            renditions += (attrs["GROUP-ID"]?.toIntOrNull() ?: 0) to uri
+        }
+        if (renditions.isEmpty()) return null
+        val best = renditions.firstOrNull { it.first == 234 }
+            ?: renditions.firstOrNull { it.first == 233 }
+            ?: renditions.maxByOrNull { it.first }
+            ?: return null
+        return YtmHlsFormat(
+            url = best.second,
+            mimeType = HLS_MANIFEST_MIME,
+            userAgent = userAgent,
+            itag = best.first.takeIf { it > 0 },
+            isAudioOnly = true,
+        )
+    }
+
+    /** Stable streamable id for an HLS format, so B4 re-resolve can find it again. */
+    fun hlsStreamableId(fmt: YtmHlsFormat): String = when {
+        fmt.isAudioOnly && fmt.itag != null -> "hls_audio_${fmt.itag}"
+        fmt.isAudioOnly -> "hls_audio"
+        else -> "hls_master"
+    }
+
     /** Extract the codecs parameter (e.g. `opus`, `mp4a.40.2`) from a raw mimeType. */
     fun codecFromMime(mime: String?): String? {
         if (mime.isNullOrBlank()) return null
@@ -1023,6 +1095,7 @@ internal object YtmParsers {
         playerRoot: JsonObject,
         audioFormats: List<YtmAudioFormat>,
         videoFormats: List<YtmVideoFormat>,
+        hlsFormats: List<YtmHlsFormat> = emptyList(),
         resolvedAtMs: Long? = null,
         expiresAtMs: Long? = null,
         resolvedClientName: String? = null,
@@ -1091,6 +1164,28 @@ internal object YtmParsers {
                 extras = extras,
             )
         }
+        // HLS complements the plain audio selections — appended after them so the C6 webm/AAC
+        // ordering is untouched — and is the only selection when a SABR-only client resolved.
+        val hlsStreamables = hlsFormats.map { fmt ->
+            Streamable(
+                id = hlsStreamableId(fmt),
+                kind = Streamable.Kind.Audio,
+                quality = 0,
+                label = if (fmt.isAudioOnly) "HLS Audio" else "HLS",
+                mimeType = fmt.mimeType,
+                bitrate = fmt.bitrate.takeIf { it > 0 },
+                extras = buildMap {
+                    put("url", fmt.url)
+                    put("ua", fmt.userAgent)
+                    put("mime", fmt.mimeType)
+                    put("format", "hls")
+                    put("hlsAudioOnly", fmt.isAudioOnly.toString())
+                    // B4: same expiry/re-resolve metadata the plain streamables carry.
+                    resolvedAtMs?.let { put("fetchedAtMs", it.toString()) }
+                    expiresAtMs?.let { put("expiresAtMs", it.toString()) }
+                },
+            )
+        }
         val isOfficialVideo = fallback.type == Track.Type.VideoSong ||
             fallback.type == Track.Type.Video ||
             fallback.type == Track.Type.HorizontalVideo
@@ -1114,7 +1209,7 @@ internal object YtmParsers {
             artists = artists,
             durationMs = durationMs,
             cover = thumb,
-            streamables = audioStreamables,
+            streamables = audioStreamables + hlsStreamables,
             actions = if (fallback.actions.isEmpty()) defaultTrackActions else fallback.actions,
             extras = fallback.extras + historyExtras,
         )
