@@ -1,80 +1,44 @@
-# Echo Extension Template
+# Echo — YouTube Music
 
-This is a template for creating an Echo extension. It comes with a working Kotlin/Wasm setup, sample code, tests, and a release workflow so you do not have to start from scratch.
+A [Echo](https://github.com/brahmkshatriya/echo) extension that brings YouTube Music to the Echo app, built with the Echo Kotlin/Wasm extension template. It talks to YouTube Music's public InnerTube API — no API key required.
 
-Extensions built with this template compile to a single sandboxed `.ewasm` package that runs across **Android, Linux, macOS, Windows, iOS, and Web** - all you need locally is **JDK 21**.
+## Features
 
-## Getting Started
+- **Home feed** — personalized shelves, charts, and genre carousels from `music.youtube.com`
+- **Search** — full-text search with suggestions and Songs / Videos / Albums / Artists / Playlists tabs
+- **Tracks** — song metadata, duration, artists, album art, explicit badges, and audio streams (Opus-preferred for desktop compatibility)
+- **Albums & playlists** — headers, track listings with pagination
+- **Artists** — bio, top tracks, albums, and related carousels
+- **Radio** — autoplay stations seeded from any track or playlist
+- **Library** *(sign-in required)* — liked songs, playlists, albums, and subscribed artists
+- **Lyrics** — plain and time-synced lyrics where YouTube Music provides them
+- **Deep links** — resolves `music.youtube.com` track / playlist / album / artist URLs
+- **Sign-in** — Google WebView login or paste-a-cookie login; enables library and personalized home
 
-### 1. Use or clone this template
-Click **Use this template** on GitHub (or clone this repository), name it whatever you like, and update `rootProject.name` in [settings.gradle.kts](settings.gradle.kts).
+## Building
 
-### 2. Configure [build.gradle.kts](build.gradle.kts)
-Your extension metadata, permissions, and deep links all live inside the `echoExtensionRepo { ... }` block:
+Requires JDK 21.
 
-- `packageId` - Reverse-DNS identifier for your package (e.g. `dev.brahmkshatriya.echo.extension.myprovider`).
-- `version` & `versionCode` - Semantic version string and a monotonically increasing integer.
-- `minEchoVersion` - Minimum Echo app version required by your extension.
-- `author(name, url)` - Your name/handle and an optional website or profile URL.
-- `repoUrl` - (Optional) Repository URL for your extension.
-- `license` - (Optional) SPDX license identifier (e.g. `GPL-3.0`).
-- `sharedPermissions { ... }` - (Optional) Opt into `storage()` or `credentials()` shared across multiple extensions bundled in the same package.
+```bash
+./gradlew echoPackage     # build build/echo/ytm-1.0.0.ewasm
+./gradlew echoCheck       # validate manifest, assets, and Wasm instantiation
+./gradlew wasmWasiWasmtimeTest  # run unit tests in Wasmtime
+```
 
-Inside `extension("<id>") { ... }`:
-- `<id>` - Unique extension ID (no spaces or special characters). Must match `@Extension("<id>")` in Kotlin (verified automatically by `echoCheck`).
-- `name` - Display name shown in Echo.
-- `description` - Short description shown in Echo's extension manager.
-- `icon` - (Optional) Icon file placed in `assets/` (e.g. `assets/icon.png`).
-- `tags(...)` - Search/category tags for your extension.
-- `adultContent(...)` - (Optional) 18+ content rating: `"no"` (default), `"maybe"`, or `"yes"`.
-- `permissions { ... }` - Host-enforced sandbox allowlist. Only declare what your extension actually uses (`http`, `webSocket`, `tcp`, `udp`, `webView`, `storage`, `credentials`, `extensions`).
-- `links { ... }` - (Optional) `https(...)`, `http(...)`, and `custom(...)` deep-link rules handled via `links { resolve { ... } }`.
+Install the `.ewasm` file directly in the Echo app (open, share, or drag-and-drop it).
 
-### 3. Implement the extension
-Here's where the fun begins. Echo inspects the DSL blocks you wire up inside `extension { ... }` to know which features your extension supports.
+## Signing in
 
-- **How does the DSL work?**
-  - Instead of overriding giant interfaces, you declare a top-level `@Extension("<id>") val ... = extension { ... }` property and add only the blocks you need - like `home`, `search`, `tracks`, `lyrics`, `tracker`, or `auth`.
-  - Check out [`ExampleExtension.kt`](src/commonMain/kotlin/ExampleExtension.kt) to see a complete working starter (flattened right under `src/commonMain/kotlin/`).
-  - **Pro tip:** Hover over any DSL block or host service in your IDE to read its KDoc, and click on everything that is clickable to dive deep into the rabbit hole.
-- **What blocks & services are available?**
-  - **Host services & lifecycle** (`http`, `settings`, `storage`, `credentials`, `webView`, `messages`, `extensions`, `network`, `log`, `events`, `onStart`, `onSelected`, `onStop`) - [`EchoScope`](https://github.com/brahmkshatriya/echo/blob/compose/lib/src/commonMain/kotlin/dsl/CapabilityDsl.kt)
-  - **Feeds** (`home`, `library`, `search`, `feeds`) - [`FeedDslScopes.kt`](https://github.com/brahmkshatriya/echo/blob/compose/lib/src/commonMain/kotlin/dsl/FeedDslScopes.kt)
-  - **Music & Media** (`tracks`, `albums`, `artists`, `playlists`, `radio`) - [`MediaDslScopes.kt`](https://github.com/brahmkshatriya/echo/blob/compose/lib/src/commonMain/kotlin/dsl/MediaDslScopes.kt)
-  - **Lyrics & Tracker** (`lyrics`, `tracker`) - [`LyricsAndTrackerDslScopes.kt`](https://github.com/brahmkshatriya/echo/blob/compose/lib/src/commonMain/kotlin/dsl/LyricsAndTrackerDslScopes.kt)
-  - **Auth, Custom Actions & Deep Links** (`auth`, `actions`, `links`) - [`AuthDslScopes.kt`](https://github.com/brahmkshatriya/echo/blob/compose/lib/src/commonMain/kotlin/dsl/AuthDslScopes.kt) & [`ActionsAndLinksDslScopes.kt`](https://github.com/brahmkshatriya/echo/blob/compose/lib/src/commonMain/kotlin/dsl/ActionsAndLinksDslScopes.kt)
-- **Want a version-matched cheat sheet offline?**
-  ```bash
-  ./gradlew echoDocs
-  ```
-  This generates `build/echo/echo-dsl-reference.md` (if your IDE hides `build/`, enable **Show Excluded Files** or open it from the terminal).
+The extension works fully as a guest. To unlock your library and personalized recommendations:
 
-### 4. Testing the extension
-There are two ways to test your extension:
+1. **Sign in with Google** — completes inside a WebView and captures your `music.youtube.com` session cookies, or
+2. **Sign in with Cookie** — paste the `Cookie` header from a logged-in `music.youtube.com` session (must include `SAPISID` or `__Secure-3PAPISID`).
 
-- **Local testing (Wasmtime):**
-  - Run the unit tests in [`ExampleExtensionTest.kt`](src/commonTest/kotlin/ExampleExtensionTest.kt) directly inside Wasmtime:
-    ```bash
-    ./gradlew wasmWasiWasmtimeTest
-    ```
-  - Validate `@Extension` IDs, assets, `manifest.json`, and offline Wasm instantiation:
-    ```bash
-    ./gradlew echoCheck
-    ```
-  - Run headless host smoke checks (add `-PechoTestLive=true` to allow live HTTP requests):
-    ```bash
-    ./gradlew echoTest
-    ```
-- **App testing:**
-  - Build the `.ewasm` package:
-    ```bash
-    ./gradlew echoPackage
-    ```
-  - Grab `build/echo/<id>-<version>.ewasm` and install it directly in Echo (open, share, or drag-and-drop it into the app on Android, Desktop, iOS, or Web).
+## Credits
 
-### 5. Publishing the extension
-This template includes a GitHub Actions workflow ([`.github/workflows/build.yml`](.github/workflows/build.yml)) that automatically tests, checks, packages, and publishes your `.ewasm` to GitHub Releases.
+- Based on the [Echo extension template](https://github.com/brahmkshatriya/echo)
+- InnerTube approach inspired by [Tris4520/Echo-YTM](https://github.com/Tris4520/Echo-YTM) and [abhishekkchoudharyy/Eco-Youtube_Music](https://github.com/abhishekkchoudharyy/Eco-Youtube_Music)
 
-All you need to do:
-- Enable **Read and write permissions** for workflows in your repository settings (**Settings -> Actions -> General -> Workflow permissions**).
-- Push to `main` to publish a nightly pre-release (`nightly-<sha>`), or push a `v*` tag (e.g. `v1.0.0`) to publish a full release marked as **Latest**.
+## License
+
+GPL-3.0

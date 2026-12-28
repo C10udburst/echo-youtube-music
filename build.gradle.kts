@@ -3,41 +3,46 @@ plugins {
 }
 
 echoExtensionRepo {
-    packageId = "dev.brahmkshatriya.echo.extension.example"
+    packageId = "dev.brahmkshatriya.echo.extension.ytm"
     version = "1.0.0"
     versionCode = 1
     minEchoVersion = "0.1.0"
-    author("Your Name", "https://github.com/your-username")
-    repoUrl = "https://github.com/your-username/echo-extension-template"
+    author("Echo Community", "https://github.com/Tris4520/Echo-YTM")
+    repoUrl = "https://github.com/Tris4520/Echo-YTM"
     license = "GPL-3.0"
 
-    // sharedPermissions {
-    //     storage()
-    //     credentials()
-    // }
-
-    extension("example") {
-        name = "Example"
-        description = "Starter Kotlin/Wasm extension template for Echo."
-        // icon = "icon.png" // optional: place in assets/icon.png
-        tags("music", "template")
-        // adultContent("no") // "no" (default), "maybe", or "yes"
+    extension("ytm") {
+        name = "YouTube Music"
+        description = "Stream songs, albums, artists, playlists, radio, and lyrics from YouTube Music"
+        tags("music", "streaming", "youtube", "ytm")
 
         permissions {
-            // Allowlist only the hosts and capabilities your extension needs.
-            // http("api.example.com", "*.cdn.example.com")
-            // webSocket("realtime.example.com")
-            // tcp("192.168.1.50:6600")
-            // udp("239.255.255.250:1900")
-            // webView("example.com", "*.example.com")
+            http(
+                "music.youtube.com",
+                "youtube.com",
+                "*.youtube.com",
+                "googlevideo.com",
+                "*.googlevideo.com",
+                "googleusercontent.com",
+                "*.googleusercontent.com",
+                "ytimg.com",
+                "*.ytimg.com",
+            )
             storage()
-            // credentials()
-            // extensions()
+            credentials()
+            webView(
+                "music.youtube.com",
+                "youtube.com",
+                "*.youtube.com",
+                "google.com",
+                "*.google.com",
+                "accounts.google.com",
+            )
         }
 
-        // links {
-        //     https("example.com", "www.example.com")
-        //     custom("example")
-        // }
+        links {
+            https("music.youtube.com")
+            http("music.youtube.com")
+        }
     }
 }
