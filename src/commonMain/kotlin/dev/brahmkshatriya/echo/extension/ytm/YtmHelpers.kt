@@ -220,12 +220,27 @@ internal const val TTL_ARTIST_COVER_MS = 7 * 24 * 60 * 60 * 1000L
  * client shows placeholders until each artist page has been visited. Fetch every cover-less
  * artist's browse page — the same response the artist detail screen uses — and lift its
  * header thumbnail, caching the URL under "artist-cover:<id>" for [TTL_ARTIST_COVER_MS].
- * Empty-string cache entries mark artists whose page carries no thumbnail.
  */
 internal suspend fun hydrateArtistCovers(
     api: InnerTubeClient,
     cache: YtmResponseCache,
     artists: List<dev.brahmkshatriya.echo.models.Artist>,
+): List<dev.brahmkshatriya.echo.models.Artist> = hydrateArtistCovers(cache, artists) { artistId ->
+    val root = api.browse(browseId = artistId)
+    val header = root.obj("header")?.obj("musicImmersiveHeaderRenderer")
+        ?: root.obj("header")?.obj("musicVisualHeaderRenderer")
+        ?: extractDetailHeader(root)
+    extractBestThumbnail(header)?.url
+}
+
+/**
+ * Caching core of [hydrateArtistCovers] with the cover fetch injected, so the memoisation
+ * policy is testable without network access.
+ */
+internal suspend fun hydrateArtistCovers(
+    cache: YtmResponseCache,
+    artists: List<dev.brahmkshatriya.echo.models.Artist>,
+    fetchCover: suspend (String) -> String?,
 ): List<dev.brahmkshatriya.echo.models.Artist> {
     if (artists.isEmpty() || artists.all { it.cover != null }) return artists
     // Sequential fetches: cap at the handful of avatars a header actually shows so
@@ -235,17 +250,14 @@ internal suspend fun hydrateArtistCovers(
         if (index >= limit || ar.cover != null) return@mapIndexed ar
         val cacheKey = "artist-cover:${ar.id}"
         val cachedUrl = cache.get(cacheKey, TTL_ARTIST_COVER_MS)
-        if (cachedUrl != null) {
-            return@mapIndexed if (cachedUrl.isEmpty()) ar else ar.copy(cover = cachedUrl.toImageSource())
+        // Empty entries are legacy negative-cache writes; treat them as a miss and refetch.
+        if (!cachedUrl.isNullOrEmpty()) {
+            return@mapIndexed ar.copy(cover = cachedUrl.toImageSource())
         }
-        val coverUrl = runCatching {
-            val root = api.browse(browseId = ar.id)
-            val header = root.obj("header")?.obj("musicImmersiveHeaderRenderer")
-                ?: root.obj("header")?.obj("musicVisualHeaderRenderer")
-                ?: extractDetailHeader(root)
-            extractBestThumbnail(header)?.url
-        }.getOrNull()
-        cache.put(cacheKey, coverUrl.orEmpty())
+        val coverUrl = runCatching { fetchCover(ar.id) }.getOrNull()
+        // Only successful lookups are memoised: caching a failure would keep the placeholder
+        // for the whole TTL after one transient blip, so failures retry on the next view.
+        if (coverUrl != null) cache.put(cacheKey, coverUrl)
         if (coverUrl == null) ar else ar.copy(cover = coverUrl.toImageSource())
     }
 }
