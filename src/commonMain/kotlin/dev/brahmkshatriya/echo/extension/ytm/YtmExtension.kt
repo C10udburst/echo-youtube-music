@@ -6,6 +6,7 @@ import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.dsl.extension
 import dev.brahmkshatriya.echo.models.Account
 import dev.brahmkshatriya.echo.models.AuthResult
+import dev.brahmkshatriya.echo.models.ChoiceOption
 import dev.brahmkshatriya.echo.models.DeepLinkTarget
 import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.FormField
@@ -40,6 +41,37 @@ private const val TTL_PLAYER_MS = 10 * 60 * 1000L
 private const val TTL_LYRICS_MS = 24 * 60 * 60 * 1000L
 private const val SESSION_CHECK_INTERVAL_MS = 5 * 60 * 1000L
 
+private val REGION_OPTIONS = listOf(
+    ChoiceOption("US", "United States"),
+    ChoiceOption("GB", "United Kingdom"),
+    ChoiceOption("DE", "Germany"),
+    ChoiceOption("FR", "France"),
+    ChoiceOption("NL", "Netherlands"),
+    ChoiceOption("ES", "Spain"),
+    ChoiceOption("IT", "Italy"),
+    ChoiceOption("BR", "Brazil"),
+    ChoiceOption("IN", "India"),
+    ChoiceOption("JP", "Japan"),
+    ChoiceOption("KR", "South Korea"),
+    ChoiceOption("AU", "Australia"),
+    ChoiceOption("CA", "Canada"),
+)
+
+private val LANGUAGE_OPTIONS = listOf(
+    ChoiceOption("en", "English"),
+    ChoiceOption("es", "Spanish"),
+    ChoiceOption("de", "German"),
+    ChoiceOption("fr", "French"),
+    ChoiceOption("it", "Italian"),
+    ChoiceOption("pt", "Portuguese"),
+    ChoiceOption("nl", "Dutch"),
+    ChoiceOption("ja", "Japanese"),
+    ChoiceOption("ko", "Korean"),
+    ChoiceOption("zh", "Chinese"),
+    ChoiceOption("hi", "Hindi"),
+    ChoiceOption("ar", "Arabic"),
+)
+
 private object YtmSearchParams {
     const val SONGS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
     const val VIDEOS = "EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D"
@@ -61,7 +93,21 @@ val ytmExtension = extension {
     val cacheJson = Json { ignoreUnknownKeys = true }
     var lastSessionCheckMs = 0L
 
+    // A6: region (gl) and language (hl) feed InnerTubeClient.buildContext on every request.
+    val regionSetting by settings.choice(
+        "region", "Region", REGION_OPTIONS, "US",
+        "Content region used for charts, availability, and search results",
+    )
+    val languageSetting by settings.choice(
+        "language", "Language", LANGUAGE_OPTIONS, "en",
+        "Display language for YouTube Music metadata",
+    )
+    regionSetting.onChange { value -> api.gl = value }
+    languageSetting.onChange { value -> api.hl = value }
+
     onStart {
+        api.gl = regionSetting.value
+        api.hl = languageSetting.value
         val savedCookie = runCatching { credentials.get("ytm_cookie") }.getOrNull()
         if (!savedCookie.isNullOrBlank()) {
             api.cookie = savedCookie
@@ -216,7 +262,14 @@ val ytmExtension = extension {
                         api.browse(browseId = browseId)
                     }
                 }
-                YtmParsers.parseHomePage(root, isFirstPage = false)
+                val page = YtmParsers.parseHomePage(root, isFirstPage = false)
+                // Reflect like/save state from the library tabs it came from.
+                val state = when (tab?.id) {
+                    "songs" -> mapOf("liked" to "true", "saved" to "true")
+                    "albums", "playlists" -> mapOf("saved" to "true")
+                    else -> null
+                }
+                if (state == null) page else page.copy(items = page.items.map { it.withExtraState(state) })
             }
         }
     }
@@ -562,6 +615,48 @@ val ytmExtension = extension {
     }
 
     actions {
+        like {
+            // Like state is only known where the parser tagged it (library "Liked Songs" tab);
+            // untagged items report as unliked.
+            check { item -> item.extras["liked"] == "true" }
+            set { item, liked ->
+                when (item) {
+                    is dev.brahmkshatriya.echo.models.Track -> api.rateVideo(item.id, liked)
+                    else -> throw EchoError.Custom(
+                        "unsupported_action", "Only songs can be liked",
+                    ).asException()
+                }
+            }
+        }
+        save {
+            // "saved" is tagged by the library tabs; songs are also "saved" once liked.
+            check { item -> item.extras["saved"] == "true" || item.extras["liked"] == "true" }
+            set { item, liked ->
+                when (item) {
+                    // Liked Music IS the library for songs on YouTube Music.
+                    is dev.brahmkshatriya.echo.models.Track -> api.rateVideo(item.id, liked)
+                    is dev.brahmkshatriya.echo.models.Album -> api.ratePlaylist(
+                        item.extras["audioPlaylistId"] ?: item.id, liked,
+                    )
+                    else -> throw EchoError.Custom(
+                        "unsupported_action", "Only songs and albums can be saved",
+                    ).asException()
+                }
+            }
+        }
+        follow {
+            // Follow state and count come from the artist page (subscribe button + subscriber count).
+            check { item -> item.extras["subscribed"] == "true" }
+            count { item -> item.extras["followerCount"]?.toLongOrNull() }
+            set { item, following ->
+                when (item) {
+                    is dev.brahmkshatriya.echo.models.Artist -> api.subscribeChannel(item.id, following)
+                    else -> throw EchoError.Custom(
+                        "unsupported_action", "Only artists can be followed",
+                    ).asException()
+                }
+            }
+        }
         share { item ->
             when (item) {
                 is dev.brahmkshatriya.echo.models.Track -> "https://music.youtube.com/watch?v=${item.id}"
