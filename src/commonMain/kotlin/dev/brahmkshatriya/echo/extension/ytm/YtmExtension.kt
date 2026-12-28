@@ -44,6 +44,7 @@ internal class YtmDeps(
     val suggestionPrefs: YtmSuggestionPrefs,
     val cacheJson: Json,
     val sendListeningHistory: () -> Boolean,
+    val useCaptionsAsLyrics: () -> Boolean,
 ) {
     var lastSessionCheckMs: Long = 0L
 }
@@ -82,16 +83,26 @@ val ytmExtension = extension {
     )
     val sendListeningHistory by sendListeningHistoryProp
 
-    val deps = YtmDeps(api, credentials, logger, cache, suggestionPrefs, cacheJson) { sendListeningHistory.value }
+    // "Use YouTube captions as lyrics" (default ON): lets manual/auto caption tracks stand in
+    // for Musixmatch lyrics. Off means only real lyrics (synced or plain text) are returned.
+    val useCaptionsProp = settings.switch(
+        "use_captions_as_lyrics",
+        "Use YouTube captions as lyrics",
+        true,
+        "When Musixmatch lyrics are missing, fall back to the video's caption tracks " +
+            "(line- or word-synced). Turn off to only use proper lyrics.",
+    )
+    val captionLyrics by useCaptionsProp
 
-    // Client versions/user agents are settings-driven; keep the client in sync with them.
-    val clientConfig = YtmClientConfig(settings)
-    settings.onChange { _, _ -> clientConfig.applyTo(api) }
+    val deps = YtmDeps(
+        api, credentials, logger, cache, suggestionPrefs, cacheJson,
+        sendListeningHistory = { sendListeningHistory.value },
+        useCaptionsAsLyrics = { captionLyrics.value },
+    )
 
     onStart {
         api.gl = regionSetting.value
         api.hl = languageSetting.value
-        clientConfig.applyTo(api)
         val savedCookie = runCatching { credentials.get("ytm_cookie") }.getOrNull()
         if (!savedCookie.isNullOrBlank()) {
             api.cookie = savedCookie

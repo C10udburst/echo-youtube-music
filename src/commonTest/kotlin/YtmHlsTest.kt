@@ -29,7 +29,7 @@ class YtmHlsTest {
         assertEquals("5", YtmClients.IPHONE.clientId)
         assertEquals("iphone", YtmClients.IPHONE.id)
         assertTrue(YtmClients.IPHONE.userAgent.startsWith("com.google.ios.youtube/"))
-        // Bundled for  settings and present in the  fallback chain.
+        // Bundled profile, present in the player fallback chain.
         assertTrue(YtmClients.ALL.contains(YtmClients.IPHONE))
         assertTrue(YtmClients.PLAYER_CLIENTS.contains(YtmClients.IPHONE))
     }

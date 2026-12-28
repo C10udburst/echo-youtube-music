@@ -111,7 +111,7 @@ internal object YtmClients {
         includeUserAgentInContext = true,
     )
 
-    /** Every bundled profile, in the order settings are declared for them. */
+    /** Every bundled profile. */
     val ALL: List<YtmClientProfile> = listOf(
         WEB_REMIX,
         IOS_MUSIC,
@@ -134,19 +134,3 @@ internal object YtmClients {
     /** Full resolver order: the no-login clients first, WEB_REMIX as the last resort. */
     val PLAYER_CLIENTS: List<YtmClientProfile> = PLAYER_FALLBACKS + WEB_REMIX
 }
-
-/** Per-client version/User-Agent overrides sourced from settings. */
-internal data class YtmClientOverride(
-    val version: String? = null,
-    val userAgent: String? = null,
-)
-
-/** Settings-driven version/User-Agent substitution for a bundled client profile. */
-internal fun YtmClientProfile.withClientOverride(override: YtmClientOverride?): YtmClientProfile {
-    if (override == null) return this
-    return copy(
-        clientVersion = override.version?.takeIf { it.isNotBlank() } ?: clientVersion,
-        userAgent = override.userAgent?.takeIf { it.isNotBlank() } ?: userAgent,
-    )
-}
-

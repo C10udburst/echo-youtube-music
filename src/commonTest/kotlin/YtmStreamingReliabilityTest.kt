@@ -14,8 +14,7 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * Tests for the streaming-reliability work: continuation tokens,
- * playability mapping, ciphered-format diagnostics, stream expiry and
- * client-version overrides.
+ * playability mapping, ciphered-format diagnostics, and stream expiry.
  */
 class YtmStreamingReliabilityTest {
     /**
@@ -176,23 +175,6 @@ class YtmStreamingReliabilityTest {
         )
         assertEquals(2, countCipheredFormats(root))
         assertEquals(0, countCipheredFormats(json("""{ "streamingData": {} }""")))
-    }
-
-    // --- client overrides ---
-
-    @Test
-    fun appliesClientVersionOverrides() {
-        val overridden = YtmClients.WEB_REMIX.withClientOverride(
-            YtmClientOverride(version = "9.99999999.99.00", userAgent = null),
-        )
-        assertEquals("9.99999999.99.00", overridden.clientVersion)
-        assertEquals(YtmClients.WEB_REMIX.userAgent, overridden.userAgent)
-        assertEquals(YtmClients.WEB_REMIX, YtmClients.WEB_REMIX.withClientOverride(null))
-        // Blank overrides are ignored.
-        assertEquals(
-            YtmClients.VISIONOS,
-            YtmClients.VISIONOS.withClientOverride(YtmClientOverride(version = "  ", userAgent = "")),
-        )
     }
 
     // ---  integration: page-ahead merge ---

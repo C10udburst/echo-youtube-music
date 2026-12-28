@@ -66,6 +66,7 @@ internal fun EchoScope<StandardFeedItem>.ytmLyrics(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
     val cacheJson = deps.cacheJson
+    val captionsEnabled = deps.useCaptionsAsLyrics
 
     lyrics {
         forTrack { t, _ ->
@@ -107,7 +108,7 @@ internal fun EchoScope<StandardFeedItem>.ytmLyrics(deps: YtmDeps) {
             // Video captions: uploads without Musixmatch timing often still carry manual or
             // auto-generated caption tracks (ASR ones are word-level).
             val videoId = lyr.extras["videoId"]
-            if (videoId != null) {
+            if (videoId != null && captionsEnabled()) {
                 val caption = runCatching {
                     loadCaptionLyrics(api, cache, cacheJson, lyr.id, videoId)
                 }.getOrNull()

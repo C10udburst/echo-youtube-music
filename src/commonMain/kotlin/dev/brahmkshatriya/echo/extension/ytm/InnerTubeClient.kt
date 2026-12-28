@@ -46,18 +46,8 @@ internal class InnerTubeClient(
     /** Notified (in a suspend context) whenever visitorData is captured from a response. */
     var visitorDataObserver: (suspend (String) -> Unit)? = null
 
-    /** Settings-driven client overrides keyed by [YtmClientProfile.id]. */
-    var clientOverrides: Map<String, YtmClientOverride> = emptyMap()
-        set(value) {
-            field = value.toMap()
-        }
-
     val isAuthenticated: Boolean
         get() = !cookie.isNullOrBlank() && !sapisid.isNullOrBlank()
-
-    /** Applies [YtmClientOverride]s to a bundled profile. */
-    fun profileFor(base: YtmClientProfile): YtmClientProfile =
-        base.withClientOverride(clientOverrides[base.id])
 
     private fun resolveSapisid(rawCookie: String?): String? {
         if (rawCookie.isNullOrBlank()) return null
@@ -112,7 +102,7 @@ internal class InnerTubeClient(
         continuation: String? = null,
         anonymous: Boolean = false,
     ): Pair<Int, JsonObject> {
-        val resolvedProfile = profileFor(profile ?: YtmClients.WEB_REMIX)
+        val resolvedProfile = profile ?: YtmClients.WEB_REMIX
         val url = buildString {
             append("https://music.youtube.com/youtubei/v1/")
             append(endpoint)
@@ -183,7 +173,7 @@ internal class InnerTubeClient(
         profile: YtmClientProfile? = null,
     ): JsonObject {
         val body = buildJsonObject {
-            put("context", buildContext(profileFor(profile ?: YtmClients.WEB_REMIX)))
+            put("context", buildContext(profile ?: YtmClients.WEB_REMIX))
             if (!browseId.isNullOrBlank()) put("browseId", browseId)
             if (!params.isNullOrBlank()) put("params", params)
             if (!continuation.isNullOrBlank()) put("continuation", continuation)
@@ -193,7 +183,7 @@ internal class InnerTubeClient(
 
     suspend fun accountMenu(): JsonObject {
         val body = buildJsonObject {
-            put("context", buildContext(profileFor(YtmClients.WEB_REMIX)))
+            put("context", buildContext(YtmClients.WEB_REMIX))
             put("deviceTheme", "DEVICE_THEME_SELECTED")
             put("userInterfaceTheme", "USER_INTERFACE_THEME_DARK")
         }
@@ -207,7 +197,7 @@ internal class InnerTubeClient(
         anonymous: Boolean = false,
     ): JsonObject {
         val body = buildJsonObject {
-            put("context", buildContext(profileFor(YtmClients.WEB_REMIX)))
+            put("context", buildContext(YtmClients.WEB_REMIX))
             if (!query.isNullOrBlank()) put("query", query)
             if (!params.isNullOrBlank()) put("params", params)
             if (!continuation.isNullOrBlank()) put("continuation", continuation)
@@ -217,7 +207,7 @@ internal class InnerTubeClient(
 
     suspend fun searchSuggestions(input: String, anonymous: Boolean = false): JsonObject {
         val body = buildJsonObject {
-            put("context", buildContext(profileFor(YtmClients.WEB_REMIX)))
+            put("context", buildContext(YtmClients.WEB_REMIX))
             put("input", input)
         }
         return post("music/get_search_suggestions", body, anonymous = anonymous)
@@ -230,7 +220,7 @@ internal class InnerTubeClient(
         continuation: String? = null,
     ): JsonObject {
         val body = buildJsonObject {
-            put("context", buildContext(profileFor(YtmClients.WEB_REMIX)))
+            put("context", buildContext(YtmClients.WEB_REMIX))
             if (!videoId.isNullOrBlank()) put("videoId", videoId)
             if (!playlistId.isNullOrBlank()) put("playlistId", playlistId)
             if (!params.isNullOrBlank()) put("params", params)
@@ -245,7 +235,7 @@ internal class InnerTubeClient(
         profile: YtmClientProfile,
     ): Pair<Int, JsonObject> {
         val body = buildJsonObject {
-            put("context", buildContext(profileFor(profile)))
+            put("context", buildContext(profile))
             put("videoId", videoId)
             put("contentCheckOk", true)
             put("racyCheckOk", true)
@@ -264,7 +254,7 @@ internal class InnerTubeClient(
         val attempts = mutableListOf<YtmClientAttempt>()
         val nowMs = nowEpochMs()
         for (base in YtmClients.PLAYER_CLIENTS) {
-            val profile = profileFor(base)
+            val profile = base
             val status: Int
             val root: JsonObject
             try {
@@ -390,9 +380,8 @@ internal class InnerTubeClient(
         if (!isAuthenticated) return false
         val clientName = trackExtras[YtmHistoryExtras.CLIENT]
             ?.takeIf { it.isNotBlank() } ?: YtmClients.WEB_REMIX.clientName
-        val profile = profileFor(
-            YtmClients.ALL.firstOrNull { it.clientName == clientName } ?: YtmClients.WEB_REMIX,
-        )
+        val profile =
+            YtmClients.ALL.firstOrNull { it.clientName == clientName } ?: YtmClients.WEB_REMIX
         val userAgent = trackExtras[YtmHistoryExtras.USER_AGENT]
             ?.takeIf { it.isNotBlank() } ?: profile.userAgent
         val url = buildPlaybackPingUrl(baseUrl, clientName, cpn) ?: return false

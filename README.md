@@ -20,6 +20,7 @@ A [Echo](https://github.com/brahmkshatriya/echo) extension that brings YouTube M
 - **Stream fallback** — resolves across multiple InnerTube clients (VISIONOS → ANDROID_VR → … → WEB_REMIX last resort); player refusals, age/region restrictions, bot checks, and cipher-only formats produce specific, user-facing errors instead of silent failures
 - **Expiring URLs** — stream URLs carry their expiry and are re-resolved before they go stale, so queues played later still work
 - **Chapters** — `tracks { chapters }` parses timestamped tracklists from DJ mixes and podcast descriptions
+- **Lyrics** — Musixmatch lyrics (time-synced where available), with an optional caption-track fallback (disable via the *Use YouTube captions as lyrics* setting)
 
 ### Account & actions *(sign-in required)*
 - **Like / unlike** songs — and **save / remove** songs and albums from your library
@@ -30,8 +31,8 @@ A [Echo](https://github.com/brahmkshatriya/echo) extension that brings YouTube M
 
 ### Settings
 - **Region** (`gl`) and **language** (`hl`) for content and metadata
-- **Client versions / user agents** — every bundled InnerTube client profile is overridable via settings, so versions can be updated without a new extension release
 - **Send listening history to Google** (see above)
+- **Use YouTube captions as lyrics** (default on) — falls back to the video's caption tracks (line- or word-synced) when Musixmatch lyrics are missing; turn it off to only use proper lyrics
 
 ### Reliability & performance
 - **Response caching** — home, search, browse, library, and player resolutions are cached with TTLs through `EchoStorage`; cache keys never mix guest and signed-in state
