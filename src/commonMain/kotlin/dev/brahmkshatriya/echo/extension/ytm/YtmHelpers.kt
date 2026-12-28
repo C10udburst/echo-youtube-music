@@ -25,6 +25,7 @@ import dev.brahmkshatriya.echo.models.asException
 import dev.brahmkshatriya.echo.models.playlist
 import dev.brahmkshatriya.echo.models.radio
 import dev.brahmkshatriya.echo.models.toFeedPage
+import dev.brahmkshatriya.echo.models.toImageSource
 import dev.brahmkshatriya.echo.models.toStreamMedia
 import dev.brahmkshatriya.echo.models.track
 import kotlin.time.Clock
@@ -209,6 +210,44 @@ internal suspend fun artistRadioSeed(
         return "RDAMVM${firstTrack.id}" to firstTrack.id
     }
     throw EchoError.Network(message = "Failed to seed radio for artist ${artist.id}").asException()
+}
+
+/** Artist avatars change rarely; memoise them a week so repeat detail views skip the browse. */
+internal const val TTL_ARTIST_COVER_MS = 7 * 24 * 60 * 60 * 1000L
+
+/**
+ * Fill in missing artist avatars. Album/playlist headers only carry artist names, so the
+ * client shows placeholders until each artist page has been visited. Fetch every cover-less
+ * artist's browse page — the same response the artist detail screen uses — and lift its
+ * header thumbnail, caching the URL under "artist-cover:<id>" for [TTL_ARTIST_COVER_MS].
+ * Empty-string cache entries mark artists whose page carries no thumbnail.
+ */
+internal suspend fun hydrateArtistCovers(
+    api: InnerTubeClient,
+    cache: YtmResponseCache,
+    artists: List<dev.brahmkshatriya.echo.models.Artist>,
+): List<dev.brahmkshatriya.echo.models.Artist> {
+    if (artists.isEmpty() || artists.all { it.cover != null }) return artists
+    // Sequential fetches: cap at the handful of avatars a header actually shows so
+    // compilation albums with dozens of credits don't stall the detail screen.
+    val limit = minOf(artists.size, 8)
+    return artists.mapIndexed { index, ar ->
+        if (index >= limit || ar.cover != null) return@mapIndexed ar
+        val cacheKey = "artist-cover:${ar.id}"
+        val cachedUrl = cache.get(cacheKey, TTL_ARTIST_COVER_MS)
+        if (cachedUrl != null) {
+            return@mapIndexed if (cachedUrl.isEmpty()) ar else ar.copy(cover = cachedUrl.toImageSource())
+        }
+        val coverUrl = runCatching {
+            val root = api.browse(browseId = ar.id)
+            val header = root.obj("header")?.obj("musicImmersiveHeaderRenderer")
+                ?: root.obj("header")?.obj("musicVisualHeaderRenderer")
+                ?: extractDetailHeader(root)
+            extractBestThumbnail(header)?.url
+        }.getOrNull()
+        cache.put(cacheKey, coverUrl.orEmpty())
+        if (coverUrl == null) ar else ar.copy(cover = coverUrl.toImageSource())
+    }
 }
 
 internal fun extractQueryParam(url: String, key: String): String? {

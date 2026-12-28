@@ -46,7 +46,10 @@ internal fun EchoScope<StandardFeedItem>.ytmAlbums(deps: YtmDeps) {
             val root = cachedJsonObject(cache, cacheJson, "album:${partial.id}", TTL_BROWSE_MS, api.isAuthenticated) {
                 api.browse(browseId = partial.id)
             }
-            parseAlbumHeader(partial.id, root, partial.title)
+            val album = parseAlbumHeader(partial.id, root, partial.title)
+            // Header artists carry no avatars in the browse response; fetch them so the
+            // album screen shows real pictures instead of placeholders.
+            album.copy(artists = hydrateArtistCovers(api, cache, album.artists))
         }
         tracks { a, cursor ->
             val root = if (cursor != null) {
@@ -165,7 +168,8 @@ internal fun EchoScope<StandardFeedItem>.ytmPlaylists(deps: YtmDeps) {
             val root = cachedJsonObject(cache, cacheJson, "playlist:$browseId", TTL_BROWSE_MS, api.isAuthenticated) {
                 api.browse(browseId = browseId)
             }
-            parsePlaylistHeader(partial.id, root, partial.title)
+            val playlist = parsePlaylistHeader(partial.id, root, partial.title)
+            playlist.copy(artists = hydrateArtistCovers(api, cache, playlist.artists))
         }
         tracks { pl, cursor ->
             val root = if (cursor != null) {
