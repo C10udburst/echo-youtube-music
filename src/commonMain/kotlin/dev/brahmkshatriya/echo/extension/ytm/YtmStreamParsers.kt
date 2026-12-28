@@ -38,19 +38,6 @@ internal const val HLS_MANIFEST_MIME = "application/x-mpegURL"
 
 
 /**
- * Headers for a plain googlevideo stream request. googlevideo rate-limits sustained
- * responses to ~256 kbps unless the request carries a `Range` header (verified live
- * 2026-12-28: no-Range GETs cap at 31,673 B/s from the first byte, `Range: bytes=0-`
- * GETs run at multiple MB/s); the Echo host's media3 data source opens at position 0
- * without one. Pinning it here lifts the cap; the host sets its own Range when it seeks,
- * which overrides this default, so seeking is unaffected.
- */
-internal fun plainStreamHeaders(userAgent: String): Map<String, String> = mapOf(
-    "User-Agent" to userAgent,
-    "Range" to "bytes=0-",
-)
-
-/**
  * Formats YouTube served SABR-only: no plain `url` and no `signatureCipher`/`cipher` —
  * just metadata plus `initRange`/`indexRange`, with the payload behind
  * `streamingData.serverAbrStreamingUrl`. The IOS client answers with exactly this shape

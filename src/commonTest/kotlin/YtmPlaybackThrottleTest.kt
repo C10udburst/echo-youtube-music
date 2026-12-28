@@ -19,18 +19,6 @@ import kotlin.test.assertTrue
 class YtmPlaybackThrottleTest {
     private fun json(text: String) = Json.parseToJsonElement(text).jsonObject
 
-    // --- Range pinning on plain stream requests ---
-
-    @Test
-    fun plainStreamHeadersCarryUserAgentAndRange() {
-        val headers = plainStreamHeaders("SomeUA/1.0")
-        assertEquals("SomeUA/1.0", headers["User-Agent"])
-        // googlevideo caps no-Range sustained responses at ~256 kbps; the host's media3
-        // data source opens at position 0 without a Range header, so we pin it here.
-        assertEquals("bytes=0-", headers["Range"])
-        assertEquals(2, headers.size)
-    }
-
     // --- SABR-only format detection (the IOS client's 2026-12 answer shape) ---
 
     /**

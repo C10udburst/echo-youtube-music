@@ -83,7 +83,8 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
                 val videoMime = streamable.extras["mime"] ?: streamable.mimeType
                 val mode = streamable.extras["mode"] ?: "muxed"
                 if (!videoUrl.isNullOrBlank()) {
-                    val videoHeaders = plainStreamHeaders(videoUa) + mapOf(
+                    val videoHeaders = mapOf(
+                        "User-Agent" to videoUa,
                         "Origin" to YtmClients.ORIGIN,
                         "Referer" to YtmClients.REFERER,
                     )
@@ -94,7 +95,8 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
                         if (!audioUrl.isNullOrBlank()) {
                             return@stream StreamMedia.Merged(
                                 audio = audioUrl.toStreamMedia(
-                                    headers = plainStreamHeaders(audioUa) + mapOf(
+                                    headers = mapOf(
+                                        "User-Agent" to audioUa,
                                         "Origin" to YtmClients.ORIGIN,
                                         "Referer" to YtmClients.REFERER,
                                     ),
@@ -124,7 +126,8 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
                     ?: resolved.videoFormats.firstOrNull()
                     ?: throw EchoError.Custom("no_stream", "Video unavailable for ${track.id}").asException()
                 val vMedia = chosenVideo.url.toStreamMedia(
-                    headers = plainStreamHeaders(chosenVideo.userAgent) + mapOf(
+                    headers = mapOf(
+                        "User-Agent" to chosenVideo.userAgent,
                         "Origin" to YtmClients.ORIGIN,
                         "Referer" to YtmClients.REFERER,
                     ),
@@ -138,7 +141,8 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
                     ?: return@stream vMedia
                 return@stream StreamMedia.Merged(
                     audio = chosenAudio.url.toStreamMedia(
-                        headers = plainStreamHeaders(chosenAudio.userAgent) + mapOf(
+                        headers = mapOf(
+                            "User-Agent" to chosenAudio.userAgent,
                             "Origin" to YtmClients.ORIGIN,
                             "Referer" to YtmClients.REFERER,
                         ),
@@ -193,7 +197,7 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
             if (!cachedUrl.isNullOrBlank()) {
                 if (!streamIsStale(streamable.extras)) {
                     return@stream cachedUrl.toStreamMedia(
-                        headers = plainStreamHeaders(cachedUa),
+                        headers = mapOf("User-Agent" to cachedUa),
                         format = StreamMedia.Http.Format.Auto,
                         mimeType = mime,
                     )
@@ -205,13 +209,13 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
                     .getOrNull()
                 if (fresh != null) {
                     return@stream fresh.url.toStreamMedia(
-                        headers = plainStreamHeaders(fresh.userAgent),
+                        headers = mapOf("User-Agent" to fresh.userAgent),
                         format = StreamMedia.Http.Format.Auto,
                         mimeType = mime,
                     )
                 }
                 return@stream cachedUrl.toStreamMedia(
-                    headers = plainStreamHeaders(cachedUa),
+                    headers = mapOf("User-Agent" to cachedUa),
                     format = StreamMedia.Http.Format.Auto,
                     mimeType = mime,
                 )
@@ -221,7 +225,7 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
                 ?: resolved.audioFormats.firstOrNull()
                 ?: throw EchoError.Custom("no_stream", "Stream unavailable for ${track.id}").asException()
             chosen.url.toStreamMedia(
-                headers = plainStreamHeaders(chosen.userAgent),
+                headers = mapOf("User-Agent" to chosen.userAgent),
                 format = StreamMedia.Http.Format.Auto,
                 mimeType = chosen.mimeType,
             )
