@@ -49,6 +49,9 @@ internal const val SESSION_CHECK_INTERVAL_MS = 5 * 60 * 1000L
 internal fun normalizePlaylistBrowseId(id: String): String = when {
     id.startsWith("MPREb_") || id.startsWith("RD") -> id
     id.startsWith("VL") || id.startsWith("PL") -> id
+    // Podcast show pages browse by their raw MPSPPL id; a VL prefix answers with an
+    // empty envelope (no contents), which parseListTracks rightly rejects.
+    id.startsWith("MPSPPL") -> id
     else -> "VL$id"
 }
 

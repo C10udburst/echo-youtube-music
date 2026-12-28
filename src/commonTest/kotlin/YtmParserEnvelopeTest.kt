@@ -54,6 +54,11 @@ class YtmParserEnvelopeTest {
     private val headerOnlyBrowseRoot =
         """{"contents":{"twoColumnBrowseResultsRenderer":{"secondaryContents":{"sectionListRenderer":{"contents":[{"musicResponsiveHeaderRenderer":{}}]}}}}}"""
 
+    // Trimmed real podcast-show browse (browseId MPSPPL…): episodes are
+    // musicMultiRowListItemRenderer rows inside a plain musicShelfRenderer.
+    private val podcastBrowseRoot =
+        """{"contents":{"twoColumnBrowseResultsRenderer":{"secondaryContents":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[{"musicMultiRowListItemRenderer":{"title":{"runs":[{"text":"Joe Rogan Experience #2601"}]},"subtitle":{"runs":[{"text":"1.5M views"},{"text":" • "},{"text":"4d ago"}]},"overlay":{"musicItemThumbnailOverlayRenderer":{"content":{"musicPlayButtonRenderer":{"playNavigationEndpoint":{"watchEndpoint":{"videoId":"pod1","watchEndpointMusicSupportedConfigs":{"watchEndpointMusicConfig":{"musicVideoType":"MUSIC_VIDEO_TYPE_PODCAST_EPISODE"}}}}}}}}}}],"continuations":[{"nextContinuationData":{"continuation":"podcastctok"}}]}}]}}}}}"""
+
     // --- parseHomePage ---------------------------------------------------------------------
 
     @Test
@@ -179,6 +184,23 @@ class YtmParserEnvelopeTest {
         )
         // Recognised wrapper with no appended rows at all.
         assertEquals(0, parseListTracks(json("""{"onResponseReceivedEndpoints":[]}""")).items.size)
+    }
+
+    @Test
+    fun parseListTracksReadsPodcastEpisodeShelves() {
+        val page = parseListTracks(json(podcastBrowseRoot))
+        assertEquals(listOf("pod1"), page.items.map { it.id })
+        val episode = page.items.first()
+        assertEquals(dev.brahmkshatriya.echo.models.Track.Type.Podcast, episode.type)
+        assertEquals("Joe Rogan Experience #2601", episode.title)
+        assertEquals("podcastctok", page.nextCursor)
+        // Continuation pages of the same shelf carry the same multi-row shape.
+        val cont = parseListTracks(
+            json(
+                """{"continuationContents":{"musicShelfContinuation":{"contents":[{"musicMultiRowListItemRenderer":{"title":{"runs":[{"text":"Episode Two"}]},"onTap":{"watchEndpoint":{"videoId":"pod2"}}}}]}}}""",
+            ),
+        )
+        assertEquals(listOf("pod2"), cont.items.map { it.id })
     }
 
     @Test

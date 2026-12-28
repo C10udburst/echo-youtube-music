@@ -329,7 +329,10 @@ internal fun parseEndpointToItem(
             cover = thumb
             actions(*defaultArtistActions.toTypedArray())
         }
-        pageType == "MUSIC_PAGE_TYPE_PLAYLIST" || browseId.startsWith("VL") || browseId.startsWith("PL") -> {
+        // Podcast shows (MPSPPL, MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE) render as
+        // playlists whose episode shelf parseListTracks reads.
+        pageType == "MUSIC_PAGE_TYPE_PLAYLIST" || pageType == "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE" ||
+            browseId.startsWith("VL") || browseId.startsWith("PL") -> {
             playlist(browseId, title) {
                 this.subtitle = subtitle
                 cover = thumb
@@ -484,6 +487,26 @@ internal fun parseResponsiveItem(obj: JsonObject): MediaItem? {
     }
 
     return null
+}
+
+
+// Podcast episode shelves deliver musicMultiRowListItemRenderer rows (title runs plus an
+// overlay watchEndpoint), not the flexColumns shape parseResponsiveItem reads.
+internal fun parseMultiRowItem(obj: JsonObject): MediaItem? {
+    val title = extractText(obj.obj("title")) ?: return null
+    val watch = obj.obj("overlay")?.obj("musicItemThumbnailOverlayRenderer")
+        ?.obj("content")?.obj("musicPlayButtonRenderer")
+        ?.obj("playNavigationEndpoint")?.obj("watchEndpoint")
+        ?: obj.obj("onTap")?.obj("watchEndpoint")
+    val videoId = watch?.str("videoId") ?: return null
+    val musicVideoType = watch.obj("watchEndpointMusicSupportedConfigs")
+        ?.obj("watchEndpointMusicConfig")?.str("musicVideoType")
+    return track(videoId, title) {
+        type = mapVideoType(musicVideoType)
+        subtitle = extractText(obj.obj("subtitle"))
+        cover = extractBestThumbnail(obj)
+        actions(*defaultTrackActions.toTypedArray())
+    }
 }
 
 

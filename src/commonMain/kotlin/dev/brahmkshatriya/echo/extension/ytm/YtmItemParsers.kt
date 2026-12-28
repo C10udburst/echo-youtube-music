@@ -295,8 +295,12 @@ internal fun parseListTracks(root: JsonObject, parentAlbum: Album? = null): Feed
         ?: browseShelf?.arr("contents")
 
     val items = rows?.mapIndexedNotNull { idx, el ->
-        val renderer = el.asObj()?.obj("musicResponsiveListItemRenderer") ?: return@mapIndexedNotNull null
-        val media = parseResponsiveItem(renderer) as? Track ?: return@mapIndexedNotNull null
+        val row = el.asObj() ?: return@mapIndexedNotNull null
+        // Podcast episode shelves carry musicMultiRowListItemRenderer rows; everything
+        // else is the familiar musicResponsiveListItemRenderer.
+        val media = (row.obj("musicResponsiveListItemRenderer")?.let(::parseResponsiveItem)
+            ?: row.obj("musicMultiRowListItemRenderer")?.let(::parseMultiRowItem)) as? Track
+            ?: return@mapIndexedNotNull null
         if (parentAlbum != null) {
             media.copy(
                 album = media.album ?: parentAlbum,

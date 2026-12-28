@@ -142,6 +142,9 @@ class YtmExtensionTest {
         assertEquals("RDfoo", normalizePlaylistBrowseId("RDfoo"))
         assertEquals("MPREb_xyz", normalizePlaylistBrowseId("MPREb_xyz"))
         assertEquals("VLbare", normalizePlaylistBrowseId("bare"))
+        // Podcast show ids browse by their raw MPSPPL form; a VL prefix answers with an
+        // empty envelope that parseListTracks rejects.
+        assertEquals("MPSPPLabc", normalizePlaylistBrowseId("MPSPPLabc"))
     }
 
     @Test
