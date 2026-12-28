@@ -31,6 +31,7 @@ internal object YtmParsers {
     )
     private val defaultContainerActions = setOf(ItemAction.Play, ItemAction.Share)
     private val defaultAlbumActions = setOf(ItemAction.Play, ItemAction.Share, ItemAction.Save)
+    private val defaultArtistActions = setOf(ItemAction.Share, ItemAction.Follow)
 
     fun extractText(obj: JsonObject?): String? {
         if (obj == null) return null
@@ -311,7 +312,7 @@ internal object YtmParsers {
             pageType == "MUSIC_PAGE_TYPE_ARTIST" || browseId.startsWith("UC") -> artist(browseId, title) {
                 this.subtitle = subtitle
                 cover = thumb
-                actions(ItemAction.Share)
+                actions(*defaultArtistActions.toTypedArray())
             }
             pageType == "MUSIC_PAGE_TYPE_PLAYLIST" || browseId.startsWith("VL") || browseId.startsWith("PL") -> {
                 playlist(browseId, title) {
@@ -368,7 +369,7 @@ internal object YtmParsers {
             pageType == "MUSIC_PAGE_TYPE_ARTIST" || browseId.startsWith("UC") -> artist(browseId, title) {
                 this.subtitle = subtitle
                 cover = thumb
-                actions(ItemAction.Share)
+                actions(*defaultArtistActions.toTypedArray())
             }
             else -> playlist(browseId, title) {
                 this.subtitle = subtitle
@@ -453,7 +454,7 @@ internal object YtmParsers {
                 pageType == "MUSIC_PAGE_TYPE_ARTIST" || browseId.startsWith("UC") -> artist(browseId, title) {
                     this.subtitle = subtitle
                     cover = thumb
-                    actions(ItemAction.Share)
+                    actions(*defaultArtistActions.toTypedArray())
                 }
                 else -> playlist(browseId, title) {
                     this.subtitle = subtitle
@@ -555,10 +556,25 @@ internal object YtmParsers {
         val name = header?.let { extractText(it.obj("title")) } ?: fallbackName
         val description = extractText(header?.obj("description"))
         val thumb = extractBestThumbnail(header)
+        // Subscribe button text reflects follow state; subscriber count feeds actions { follow }.
+        val subscribeText = extractText(
+            header?.obj("subscribeButton")?.obj("buttonRenderer")?.obj("text")
+        )?.lowercase()
+        val subscribed = when {
+            subscribeText == null -> null
+            subscribeText.contains("subscribed") || subscribeText.contains("unsubscribe") -> true
+            subscribeText.contains("subscribe") -> false
+            else -> null
+        }
+        val followerCount = parseCompactCount(extractText(header?.obj("subscriberCountText")))
         return artist(id, name) {
             bio = description
             cover = thumb
-            actions(ItemAction.Share)
+            extras {
+                if (subscribed != null) put("subscribed", subscribed.toString())
+                if (followerCount != null) put("followerCount", followerCount.toString())
+            }
+            actions(*defaultArtistActions.toTypedArray())
         }
     }
 

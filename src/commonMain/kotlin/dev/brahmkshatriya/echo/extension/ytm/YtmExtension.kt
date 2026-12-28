@@ -540,6 +540,19 @@ val ytmExtension = extension {
                 }
             }
         }
+        follow {
+            // Follow state and count come from the artist page (subscribe button + subscriber count).
+            check { item -> item.extras["subscribed"] == "true" }
+            count { item -> item.extras["followerCount"]?.toLongOrNull() }
+            set { item, following ->
+                when (item) {
+                    is dev.brahmkshatriya.echo.models.Artist -> api.subscribeChannel(item.id, following)
+                    else -> throw EchoError.Custom(
+                        "unsupported_action", "Only artists can be followed",
+                    ).asException()
+                }
+            }
+        }
         share { item ->
             when (item) {
                 is dev.brahmkshatriya.echo.models.Track -> "https://music.youtube.com/watch?v=${item.id}"

@@ -57,6 +57,7 @@ class YtmExtensionTest {
             assertTrue(Capability.TrackStream in extension.capabilities)
             assertTrue(Capability.Like in extension.capabilities)
             assertTrue(Capability.Save in extension.capabilities)
+            assertTrue(Capability.Follow in extension.capabilities)
             assertTrue(Capability.Share in extension.capabilities)
         }
     }
@@ -131,6 +132,38 @@ class YtmExtensionTest {
         assertEquals("Rick Astley", parsed.artists.single().name)
         assertTrue(ItemAction.Like in parsed.actions)
         assertTrue(ItemAction.Save in parsed.actions)
+    }
+
+    @Test
+    fun parsesCompactCounts() {
+        assertEquals(1_200_000L, parseCompactCount("1.2M subscribers"))
+        assertEquals(12_500L, parseCompactCount("12.5K"))
+        assertEquals(12_345L, parseCompactCount("12,345 fans"))
+        assertNull(parseCompactCount("Subscribers"))
+        assertNull(parseCompactCount(null))
+    }
+
+    @Test
+    fun parseArtistHeaderExtractsFollowState() {
+        val json = Json.parseToJsonElement(
+            """
+            {
+              "header": {
+                "musicImmersiveHeaderRenderer": {
+                  "title": { "runs": [ { "text": "Daft Punk" } ] },
+                  "subscriberCountText": { "runs": [ { "text": "12.5M subscribers" } ] },
+                  "subscribeButton": {
+                    "buttonRenderer": { "text": { "runs": [ { "text": "Subscribed" } ] } }
+                  }
+                }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val artist = YtmParsers.parseArtistHeader("UCDa1uGKO7pqToJHVdvkNuA", json, "Daft Punk")
+        assertEquals("true", artist.extras["subscribed"])
+        assertEquals("12500000", artist.extras["followerCount"])
+        assertTrue(ItemAction.Follow in artist.actions)
     }
 
     @Test
