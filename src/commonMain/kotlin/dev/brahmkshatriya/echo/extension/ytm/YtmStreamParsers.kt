@@ -37,6 +37,42 @@ import kotlinx.serialization.json.contentOrNull
 internal const val HLS_MANIFEST_MIME = "application/x-mpegURL"
 
 
+/**
+ * Headers for a plain googlevideo stream request. googlevideo rate-limits sustained
+ * responses to ~256 kbps unless the request carries a `Range` header (verified live
+ * 2026-12-28: no-Range GETs cap at 31,673 B/s from the first byte, `Range: bytes=0-`
+ * GETs run at multiple MB/s); the Echo host's media3 data source opens at position 0
+ * without one. Pinning it here lifts the cap; the host sets its own Range when it seeks,
+ * which overrides this default, so seeking is unaffected.
+ */
+internal fun plainStreamHeaders(userAgent: String): Map<String, String> = mapOf(
+    "User-Agent" to userAgent,
+    "Range" to "bytes=0-",
+)
+
+/**
+ * Formats YouTube served SABR-only: no plain `url` and no `signatureCipher`/`cipher` —
+ * just metadata plus `initRange`/`indexRange`, with the payload behind
+ * `streamingData.serverAbrStreamingUrl`. The IOS client answers with exactly this shape
+ * (verified live 2026-12-28); the extension cannot open SABR streams, so they are counted
+ * to tell "SABR-only" apart from "no formats at all" in the resolve failure message.
+ */
+internal fun countSabrOnlyFormats(playerRoot: JsonObject): Int {
+    val streaming = playerRoot.obj("streamingData") ?: return 0
+    var count = 0
+    for (key in listOf("adaptiveFormats", "formats")) {
+        streaming.arr(key)?.forEach { el ->
+            val f = el.asObj() ?: return@forEach
+            val hasUrl = !f.str("url").isNullOrBlank()
+            val isCiphered = !f.str("signatureCipher").isNullOrBlank() ||
+                !f.str("cipher").isNullOrBlank()
+            if (!hasUrl && !isCiphered) count++
+        }
+    }
+    return count
+}
+
+
 /** Formats YouTube served ciphered (signatureCipher/cipher, no plain url) — reported explicitly. */
 internal fun countCipheredFormats(playerRoot: JsonObject): Int {
     val streaming = playerRoot.obj("streamingData") ?: return 0
@@ -104,18 +140,10 @@ internal fun extractAudioFormats(playerRoot: JsonObject, userAgent: String): Lis
 }
 
 /**
- * HLS (.m3u8) manifests from a player response. SABR-only clients (IPHONE) expose just
- * `streamingData.hlsManifestUrl`; clients that also serve plain URLs (VISIONOS) expose it
- * alongside them, so this is both the iOS client's playable output and a complement elsewhere.
- * The manifest is a multi-variant master; [extractHlsAudioRendition] narrows it to audio-only.
- */
-
-
-/**
- * HLS (.m3u8) manifests from a player response. SABR-only clients (IPHONE) expose just
- * `streamingData.hlsManifestUrl`; clients that also serve plain URLs (VISIONOS) expose it
- * alongside them, so this is both the iOS client's playable output and a complement elsewhere.
- * The manifest is a multi-variant master; [extractHlsAudioRendition] narrows it to audio-only.
+ * HLS (.m3u8) manifests from a player response, from whichever client exposes
+ * `streamingData.hlsManifestUrl` (VISIONOS does, alongside plain URLs — verified live
+ * 2026-12-28; the IOS client no longer does, it is SABR-only). The manifest is a
+ * multi-variant master; [extractHlsAudioRendition] narrows it to audio-only.
  */
 internal fun extractHlsFormats(playerRoot: JsonObject, userAgent: String): List<YtmHlsFormat> {
     val manifest = playerRoot.obj("streamingData")

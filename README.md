@@ -16,9 +16,10 @@ A [Echo](https://github.com/brahmkshatriya/echo) extension that brings YouTube M
 ### Playback
 - **Tracks** — song metadata, duration, artists, album art, explicit badges, and like/save state where known
 - **Audio streams** — Opus-preferred webm with AAC kept as fallback; codec labels reflect the real `codecs=` parameter per container
-- **HLS streams** — the iOS (`IOS`) InnerTube client serves multi-variant HLS; audio-only AAC renditions are preferred when available (verified against the Echo host's `Format.Hls` support)
-- **Stream fallback** — resolves across multiple InnerTube clients (VISIONOS → ANDROID_VR → … → WEB_REMIX last resort); player refusals, age/region restrictions, bot checks, and cipher-only formats produce specific, user-facing errors instead of silent failures
-- **Expiring URLs** — stream URLs carry their expiry and are re-resolved before they go stale, so queues played later still work
+- **HLS streams** — clients that serve `streamingData.hlsManifestUrl` (today: VISIONOS) expose multi-variant HLS alongside the plain URLs; audio-only AAC renditions are preferred when available (verified against the Echo host's `Format.Hls` support). The iOS (`IOS`) client no longer serves HLS — it is SABR-only since 2026-12 (verified live), which produces a specific `sabr_only` error instead of a silent failure
+- **Stream fallback** — resolves across multiple InnerTube clients (VISIONOS → ANDROID_VR → … → WEB_REMIX last resort); player refusals, age/region restrictions, bot checks, cipher-only and SABR-only formats produce specific, user-facing errors instead of silent failures
+- **Range-pinned stream requests** — googlevideo rate-limits sustained responses to ~256 kbps unless the request carries a `Range` header (verified live 2026-12-28); plain stream URLs are handed to the host pinned with `Range: bytes=0-` so playback is not capped (the host overrides `Range` itself when seeking, so seeking is unaffected)
+- **Expiring URLs** — stream URLs carry their expiry and are re-resolved before they go stale, so queues played later still work (an expired googlevideo URL answers HTTP 403 immediately, so a stale fallback surfaces as an error rather than a stall)
 - **Chapters** — `tracks { chapters }` parses timestamped tracklists from DJ mixes and podcast descriptions
 - **Lyrics** — Musixmatch lyrics (time-synced where available), with an optional caption-track fallback (disable via the *Use YouTube captions as lyrics* setting)
 

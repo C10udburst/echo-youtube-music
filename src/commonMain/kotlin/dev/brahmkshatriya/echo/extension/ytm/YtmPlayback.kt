@@ -104,4 +104,6 @@ internal data class YtmClientAttempt(
     val httpStatus: Int?,
     val networkError: String?,
     val cipheredFormats: Int,
+    /** Formats answered SABR-only (no url, no cipher) — unplayable by this extension. */
+    val sabrOnlyFormats: Int = 0,
 )

@@ -321,13 +321,15 @@ internal class InnerTubeClient(
             }
             val audio = extractAudioFormats(root, profile.userAgent)
             val video = extractVideoFormats(root, profile.userAgent)
-            // HLS is the playable output of SABR-only clients (IPHONE) and a complement for
-            // clients that also serve plain URLs (VISIONOS answers with both).
+            // HLS is a complement for clients that serve it (VISIONOS answers with both plain
+            // URLs and hlsManifestUrl); as of 2026-12 the IOS client is SABR-only and exposes
+            // neither, so this is the only source of HLS manifests.
             val hls = extractHlsFormats(root, profile.userAgent)
             val ciphered = countCipheredFormats(root)
             if (audio.isEmpty() && video.isEmpty() && hls.isEmpty()) {
                 attempts += YtmClientAttempt(
-                    profile.id, profile.clientName, null, status, null, cipheredFormats = ciphered,
+                    profile.id, profile.clientName, null, status, null,
+                    cipheredFormats = ciphered, sabrOnlyFormats = countSabrOnlyFormats(root),
                 )
                 continue
             }
@@ -455,49 +457,67 @@ internal class InnerTubeClient(
         return YtmStreamUrl(fmt.url, fmt.userAgent)
     }
 
-    private fun mapResolveFailure(videoId: String, attempts: List<YtmClientAttempt>): Exception {
-        val refused = attempts.filter { it.playability != null && !it.playability.isOk }
-        // Prefer the most actionable diagnosis across clients.
-        val order = listOf(
-            YtmPlaybackIssue.LOGIN_REQUIRED,
-            YtmPlaybackIssue.BOT_CHECK,
-            YtmPlaybackIssue.AGE_RESTRICTED,
-            YtmPlaybackIssue.REGION_BLOCKED,
-            YtmPlaybackIssue.UNAVAILABLE,
-            YtmPlaybackIssue.GENERIC,
-        )
-        for (issue in order) {
-            val attempt = refused.firstOrNull { it.playability?.issue == issue } ?: continue
-            val play = attempt.playability!!
-            return YtmPlayabilityMapper.toException(issue, play.status, play.reason)
-        }
-        val cipheredTotal = attempts.sumOf { it.cipheredFormats }
-        if (cipheredTotal > 0) {
-            // Formats existed but every one needs signature deciphering — say so explicitly.
-            return EchoError.Custom(
-                "ciphered_stream",
-                "YouTube returned $cipheredTotal format(s) for $videoId but all of them are " +
-                    "ciphered (signatureCipher); this extension cannot decipher them. Try again " +
-                    "later — other clients sometimes serve plain URLs.",
-            ).asException()
-        }
-        val httpRefusals = attempts.filter { it.httpStatus != null }
-        if (attempts.isNotEmpty() && refused.isEmpty() && httpRefusals.isEmpty()) {
-            return EchoError.Network(
-                message = "Could not reach YouTube to resolve streams for $videoId",
-            ).asException()
-        }
-        val details = attempts.joinToString("; ") { attempt ->
-            val play = attempt.playability
-            when {
-                play != null -> "${attempt.clientName}: ${play.detail}"
-                attempt.httpStatus != null -> "${attempt.clientName}: HTTP ${attempt.httpStatus}"
-                else -> "${attempt.clientName}: ${attempt.networkError ?: "no usable formats"}"
-            }
-        }
+}
+
+/**
+ * Maps the per-client attempts of a failed [InnerTubeClient.resolveMediaFormats] run onto a
+ * user-facing error. Top-level (not a member) so it is unit-testable offline.
+ */
+internal fun mapResolveFailure(videoId: String, attempts: List<YtmClientAttempt>): Exception {
+    val refused = attempts.filter { it.playability != null && !it.playability.isOk }
+    // Prefer the most actionable diagnosis across clients.
+    val order = listOf(
+        YtmPlaybackIssue.LOGIN_REQUIRED,
+        YtmPlaybackIssue.BOT_CHECK,
+        YtmPlaybackIssue.AGE_RESTRICTED,
+        YtmPlaybackIssue.REGION_BLOCKED,
+        YtmPlaybackIssue.UNAVAILABLE,
+        YtmPlaybackIssue.GENERIC,
+    )
+    for (issue in order) {
+        val attempt = refused.firstOrNull { it.playability?.issue == issue } ?: continue
+        val play = attempt.playability!!
+        return YtmPlayabilityMapper.toException(issue, play.status, play.reason)
+    }
+    val cipheredTotal = attempts.sumOf { it.cipheredFormats }
+    if (cipheredTotal > 0) {
+        // Formats existed but every one needs signature deciphering — say so explicitly.
         return EchoError.Custom(
-            "playback_refused",
-            "Every InnerTube client refused playback of $videoId — $details",
+            "ciphered_stream",
+            "YouTube returned $cipheredTotal format(s) for $videoId but all of them are " +
+                "ciphered (signatureCipher); this extension cannot decipher them. Try again " +
+                "later — other clients sometimes serve plain URLs.",
         ).asException()
     }
+    val sabrTotal = attempts.sumOf { it.sabrOnlyFormats }
+    if (sabrTotal > 0) {
+        // A client answered OK but served only SABR streams (no url, no cipher — the
+        // IOS client's shape since 2026-12). Nothing here can open those; say so plainly
+        // instead of the opaque "no usable formats". Same precedence the ciphered branch
+        // set: the playable-format diagnosis beats HTTP-refusal details.
+        return EchoError.Custom(
+            "sabr_only",
+            "YouTube served only SABR streams for $videoId ($sabrTotal format(s) without a " +
+                "playable URL); this extension cannot open SABR streams. Try again later or " +
+                "pick another track.",
+        ).asException()
+    }
+    val httpRefusals = attempts.filter { it.httpStatus != null }
+    if (attempts.isNotEmpty() && refused.isEmpty() && httpRefusals.isEmpty()) {
+        return EchoError.Network(
+            message = "Could not reach YouTube to resolve streams for $videoId",
+        ).asException()
+    }
+    val details = attempts.joinToString("; ") { attempt ->
+        val play = attempt.playability
+        when {
+            play != null -> "${attempt.clientName}: ${play.detail}"
+            attempt.httpStatus != null -> "${attempt.clientName}: HTTP ${attempt.httpStatus}"
+            else -> "${attempt.clientName}: ${attempt.networkError ?: "no usable formats"}"
+        }
+    }
+    return EchoError.Custom(
+        "playback_refused",
+        "Every InnerTube client refused playback of $videoId — $details",
+    ).asException()
 }

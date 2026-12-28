@@ -48,10 +48,12 @@ internal object YtmClients {
 
     // YouTube iOS (iPhone). NOTE: the InnerTube clientName is "IOS" — the literal "IPHONE"
     // is rejected by InnerTube with HTTP 400 INVALID_ARGUMENT (verified live 2026-12), so this
-    // profile carries clientName "IOS" under the id "iphone". It is the identity that serves HLS
-    // (streamingData.hlsManifestUrl) to anonymous requests; its adaptiveFormats are SABR-only
-    // (no plain url / signatureCipher), so the HLS manifest is its only playable output. Profile
-    // matched to MetrolistGroup/innertubex YouTubeClient.IOS.
+    // profile carries clientName "IOS" under the id "iphone". As of 2026-12-28 (verified live)
+    // it answers with SABR-only adaptiveFormats — no plain url, no signatureCipher, and no
+    // hlsManifestUrl (the payload lives behind streamingData.serverAbrStreamingUrl, which this
+    // extension cannot open); older versions like 20.10.4 still served plain URLs. Kept in the
+    // chain because refusal behavior varies by response/region. Profile matched to
+    // MetrolistGroup/innertubex YouTubeClient.IOS.
     val IPHONE = YtmClientProfile(
         id = "iphone",
         clientName = "IOS",
@@ -121,9 +123,9 @@ internal object YtmClients {
         IPHONE,
     )
 
-    // IPHONE (HLS) sits after the plain-URL clients and before WEB_REMIX (the ciphered last
-    // resort): when every direct client refuses, an HLS manifest still plays where WEB_REMIX's
-    // ciphered formats cannot be deciphered.
+    // IPHONE sits after the plain-URL clients and before WEB_REMIX (the ciphered last
+    // resort): it sometimes serves plain URLs (older responses/regions), and its SABR-only
+    // answers are diagnosed explicitly (sabr_only) instead of failing opaquely.
     val PLAYER_FALLBACKS: List<YtmClientProfile> = listOf(
         VISIONOS,
         ANDROID_VR_1_65_10,
