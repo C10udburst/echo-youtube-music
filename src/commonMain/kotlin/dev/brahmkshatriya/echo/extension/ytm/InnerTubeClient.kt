@@ -154,7 +154,7 @@ internal class InnerTubeClient(
         return "SAPISIDHASH ${ts}_$hash"
     }
 
-    private fun buildContext(profile: YtmClientProfile): JsonObject = buildJsonObject {
+    internal fun buildContext(profile: YtmClientProfile): JsonObject = buildJsonObject {
         putJsonObject("client") {
             put("clientName", profile.clientName)
             put("clientVersion", profile.clientVersion)
@@ -171,7 +171,7 @@ internal class InnerTubeClient(
         }
     }
 
-    private suspend fun post(
+    internal suspend fun post(
         endpoint: String,
         body: JsonObject,
         profile: YtmClientProfile = YtmClients.WEB_REMIX,

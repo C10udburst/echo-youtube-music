@@ -1,6 +1,7 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
 import dev.brahmkshatriya.echo.models.Capability
+import dev.brahmkshatriya.echo.models.ItemAction
 import dev.brahmkshatriya.echo.models.StandardFeedItem
 import dev.brahmkshatriya.echo.models.Tab
 import dev.brahmkshatriya.echo.models.track
@@ -54,6 +55,8 @@ class YtmExtensionTest {
             assertTrue(Capability.HomeFeed in extension.capabilities)
             assertTrue(Capability.SearchFeed in extension.capabilities)
             assertTrue(Capability.TrackStream in extension.capabilities)
+            assertTrue(Capability.Like in extension.capabilities)
+            assertTrue(Capability.Share in extension.capabilities)
         }
     }
 
@@ -125,6 +128,7 @@ class YtmExtensionTest {
         assertEquals(213_000L, parsed.durationMs)
         assertEquals("UCuAXFkgsw1L7xaCfnd5JJOw", parsed.artists.single().id)
         assertEquals("Rick Astley", parsed.artists.single().name)
+        assertTrue(ItemAction.Like in parsed.actions)
     }
 
     @Test

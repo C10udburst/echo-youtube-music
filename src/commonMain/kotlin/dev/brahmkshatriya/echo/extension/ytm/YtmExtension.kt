@@ -214,7 +214,14 @@ val ytmExtension = extension {
                 } else {
                     api.browse(browseId = browseId)
                 }
-                YtmParsers.parseHomePage(root, isFirstPage = false)
+                val page = YtmParsers.parseHomePage(root, isFirstPage = false)
+                // Reflect like/save state from the library tabs it came from.
+                val state = when (tab?.id) {
+                    "songs" -> mapOf("liked" to "true", "saved" to "true")
+                    "albums", "playlists" -> mapOf("saved" to "true")
+                    else -> null
+                }
+                if (state == null) page else page.copy(items = page.items.map { it.withExtraState(state) })
             }
         }
     }
@@ -504,6 +511,19 @@ val ytmExtension = extension {
     }
 
     actions {
+        like {
+            // Like state is only known where the parser tagged it (library "Liked Songs" tab);
+            // untagged items report as unliked.
+            check { item -> item.extras["liked"] == "true" }
+            set { item, liked ->
+                when (item) {
+                    is dev.brahmkshatriya.echo.models.Track -> api.rateVideo(item.id, liked)
+                    else -> throw EchoError.Custom(
+                        "unsupported_action", "Only songs can be liked",
+                    ).asException()
+                }
+            }
+        }
         share { item ->
             when (item) {
                 is dev.brahmkshatriya.echo.models.Track -> "https://music.youtube.com/watch?v=${item.id}"

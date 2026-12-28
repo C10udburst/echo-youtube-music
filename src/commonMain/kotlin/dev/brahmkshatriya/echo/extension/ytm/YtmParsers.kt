@@ -26,7 +26,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
 internal object YtmParsers {
-    private val defaultTrackActions = setOf(ItemAction.Play, ItemAction.Radio, ItemAction.Share)
+    private val defaultTrackActions = setOf(ItemAction.Play, ItemAction.Radio, ItemAction.Share, ItemAction.Like)
     private val defaultContainerActions = setOf(ItemAction.Play, ItemAction.Share)
 
     fun extractText(obj: JsonObject?): String? {
