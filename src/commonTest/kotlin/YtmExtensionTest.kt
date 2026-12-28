@@ -4,6 +4,8 @@ import dev.brahmkshatriya.echo.models.Capability
 import dev.brahmkshatriya.echo.models.ItemAction
 import dev.brahmkshatriya.echo.models.StandardFeedItem
 import dev.brahmkshatriya.echo.models.Tab
+import dev.brahmkshatriya.echo.models.album
+import dev.brahmkshatriya.echo.models.toFeedPage
 import dev.brahmkshatriya.echo.models.track
 import dev.brahmkshatriya.echo.testing.EchoTestConfig
 import dev.brahmkshatriya.echo.testing.test
@@ -59,7 +61,27 @@ class YtmExtensionTest {
             assertTrue(Capability.Save in extension.capabilities)
             assertTrue(Capability.Follow in extension.capabilities)
             assertTrue(Capability.Share in extension.capabilities)
+            // A13: related feeds on tracks, albums, and playlists.
+            assertTrue(Capability.TrackFeed in extension.capabilities)
+            assertTrue(Capability.AlbumFeed in extension.capabilities)
+            assertTrue(Capability.PlaylistFeed in extension.capabilities)
         }
+    }
+
+    @Test
+    fun collectFeedTracksFlattensSearchPages() {
+        val song = track("s1", "Song One")
+        val other = track("s2", "Song Two")
+        val album = album("MPREb_1", "Some Album")
+        val page = listOf(
+            StandardFeedItem.Media(song),
+            StandardFeedItem.Media(album),
+            StandardFeedItem.Section("shelf", "Songs", items = listOf(other)),
+            StandardFeedItem.TrackList("list", "More", tracks = listOf(other)),
+            StandardFeedItem.Header("h", "Header"),
+        ).toFeedPage()
+        val tracks = YtmParsers.collectFeedTracks(page)
+        assertEquals(listOf("s1", "s2", "s2"), tracks.map { it.id })
     }
 
     @Test

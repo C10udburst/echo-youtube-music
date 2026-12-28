@@ -458,24 +458,61 @@ val ytmExtension = extension {
             )
         }
         feed { t ->
-            page { _, cursor ->
-                val root = if (cursor != null) {
-                    api.next(continuation = cursor)
+            // A13: watch-next stays the default tab; "More by Artist" mirrors limusic's
+            // more_songs() (song-filtered search on the artist name, paginated by continuation).
+            tabs(
+                Tab("related", "Up Next"),
+                Tab("more_artist", "More by Artist"),
+            )
+            page { tab, cursor ->
+                if (tab?.id == "more_artist") {
+                    val artistName = t.artists.firstOrNull()?.name
+                    if (artistName.isNullOrBlank()) {
+                        return@page emptyList<StandardFeedItem>().toFeedPage()
+                    }
+                    val root = if (cursor != null) {
+                        api.search(continuation = cursor)
+                    } else {
+                        cachedJsonObject(
+                            cache, cacheJson, "artist-songs:$artistName", TTL_SEARCH_MS, api.isAuthenticated,
+                        ) {
+                            api.search(query = artistName, params = YtmSearchParams.SONGS)
+                        }
+                    }
+                    val searchPage = YtmParsers.parseSearchPage(root)
+                    val tracks = YtmParsers.collectFeedTracks(searchPage)
+                        .filter { it.id != t.id }
+                        .distinctBy { it.id }
+                    if (tracks.isEmpty()) {
+                        emptyList<StandardFeedItem>().toFeedPage(nextCursor = searchPage.nextCursor)
+                    } else {
+                        listOf(
+                            StandardFeedItem.TrackList(
+                                id = "more_artist:${t.id}",
+                                title = "More by $artistName",
+                                tracks = tracks,
+                            )
+                        ).toFeedPage(nextCursor = searchPage.nextCursor)
+                    }
                 } else {
-                    api.next(videoId = t.id, playlistId = "RDAMVM${t.id}")
-                }
-                val page = YtmParsers.parseWatchNextTracks(root)
-                val items = page.items.filter { it.id != t.id }
-                if (items.isEmpty()) {
-                    emptyList<StandardFeedItem>().toFeedPage()
-                } else {
-                    listOf(
-                        StandardFeedItem.TrackList(
-                            id = "up_next:${t.id}",
-                            title = "Up Next",
-                            tracks = items,
-                        )
-                    ).toFeedPage(nextCursor = page.nextCursor)
+                    val root = if (cursor != null) {
+                        api.next(continuation = cursor)
+                    } else {
+                        api.next(videoId = t.id, playlistId = "RDAMVM${t.id}")
+                    }
+                    val page = YtmParsers.parseWatchNextTracks(root)
+                    val items = page.items.filter { it.id != t.id }
+                    if (items.isEmpty()) {
+                        emptyList<StandardFeedItem>().toFeedPage()
+                    } else {
+                        listOf(
+                            StandardFeedItem.TrackList(
+                                id = "up_next:${t.id}",
+                                title = "Up Next",
+                                tracks = items,
+                            )
+                        ).toFeedPage(nextCursor = page.nextCursor)
+                    }
                 }
             }
         }
@@ -497,6 +534,72 @@ val ytmExtension = extension {
                 }
             }
             YtmParsers.parseListTracks(root, parentAlbum = a)
+        }
+        feed { a ->
+            // A13: album-screen tabs — radio-seeded recommendations plus artist-scoped
+            // searches (limusic more_songs()/more_cards() equivalents).
+            tabs(
+                Tab("recommended", "Recommended"),
+                Tab("more_artist", "More by Artist"),
+                Tab("similar_albums", "Similar Albums"),
+            )
+            page { tab, cursor ->
+                when (tab?.id) {
+                    "more_artist", "similar_albums" -> {
+                        val artistName = a.artists.firstOrNull()?.name
+                        if (artistName.isNullOrBlank()) {
+                            return@page emptyList<StandardFeedItem>().toFeedPage()
+                        }
+                        val params = if (tab.id == "more_artist") {
+                            YtmSearchParams.SONGS
+                        } else {
+                            YtmSearchParams.ALBUMS
+                        }
+                        val root = if (cursor != null) {
+                            api.search(continuation = cursor)
+                        } else {
+                            cachedJsonObject(
+                                cache, cacheJson, "album-search:${tab.id}:$artistName", TTL_SEARCH_MS, api.isAuthenticated,
+                            ) {
+                                api.search(query = artistName, params = params)
+                            }
+                        }
+                        val searchPage = YtmParsers.parseSearchPage(root)
+                        if (tab.id == "similar_albums") {
+                            // Drop the album the user is already looking at.
+                            searchPage.copy(
+                                items = searchPage.items.filterNot {
+                                    (it as? StandardFeedItem.Media)?.item?.id == a.id
+                                },
+                            )
+                        } else {
+                            searchPage
+                        }
+                    }
+                    else -> {
+                        // "Recommended": seed the album radio (RDAMPL over the album's audio
+                        // playlist) and serve watch-next tracks, paginated by continuation.
+                        val (playlistId, seedVideoId) = albumRadioSeed(api, a)
+                        val root = if (cursor != null) {
+                            api.next(continuation = cursor)
+                        } else {
+                            api.next(videoId = seedVideoId, playlistId = playlistId)
+                        }
+                        val page = YtmParsers.parseWatchNextTracks(root)
+                        if (page.items.isEmpty()) {
+                            emptyList<StandardFeedItem>().toFeedPage(nextCursor = page.nextCursor)
+                        } else {
+                            listOf(
+                                StandardFeedItem.TrackList(
+                                    id = "recommended:${a.id}",
+                                    title = "Recommended",
+                                    tracks = page.items,
+                                )
+                            ).toFeedPage(nextCursor = page.nextCursor)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -539,6 +642,43 @@ val ytmExtension = extension {
                 }
             }
             YtmParsers.parseListTracks(root)
+        }
+        feed { pl ->
+            // A13: "Suggestions" mirrors limusic's playlist_suggestions() radio fallback —
+            // an RDAMPL radio over the playlist, minus tracks the playlist already contains.
+            tabs(Tab("suggestions", "Suggestions"))
+            page { _, cursor ->
+                val playlistId = radioMixId("RDAMPL", pl.id)
+                val root = if (cursor != null) {
+                    api.next(continuation = cursor)
+                } else {
+                    api.next(playlistId = playlistId)
+                }
+                val page = YtmParsers.parseWatchNextTracks(root)
+                val ownedIds = if (cursor == null) {
+                    val browseId = normalizePlaylistBrowseId(pl.id)
+                    val ownedRoot = cachedJsonObject(
+                        cache, cacheJson, "playlist-tracks:$browseId", TTL_BROWSE_MS, api.isAuthenticated,
+                    ) {
+                        api.browse(browseId = browseId)
+                    }
+                    YtmParsers.parseListTracks(ownedRoot).items.map { it.id }.toSet()
+                } else {
+                    emptySet()
+                }
+                val items = page.items.filterNot { it.id in ownedIds }
+                if (items.isEmpty()) {
+                    emptyList<StandardFeedItem>().toFeedPage(nextCursor = page.nextCursor)
+                } else {
+                    listOf(
+                        StandardFeedItem.TrackList(
+                            id = "suggestions:${pl.id}",
+                            title = "Suggestions",
+                            tracks = items,
+                        )
+                    ).toFeedPage(nextCursor = page.nextCursor)
+                }
+            }
         }
     }
 
