@@ -157,6 +157,10 @@ val ytmExtension = extension {
                 Tab("songs", "Liked Songs", mapOf("browseId" to "FEmusic_liked_videos")),
                 Tab("albums", "Albums", mapOf("browseId" to "FEmusic_liked_albums")),
                 Tab("artists", "Artists", mapOf("browseId" to "FEmusic_library_corpus_track_artists")),
+                Tab("subscriptions", "Subscriptions", mapOf("browseId" to "FEmusic_library_corpus_artists")),
+                Tab("uploads", "Uploads", mapOf("browseId" to "FEmusic_library_privately_owned_releases")),
+                Tab("history", "History", mapOf("browseId" to "FEmusic_history")),
+                Tab("moods", "Moods & Genres", mapOf("browseId" to "FEmusic_moods_and_genres")),
             )
             page { tab, cursor ->
                 if (!api.isAuthenticated) {
