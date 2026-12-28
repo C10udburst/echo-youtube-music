@@ -36,37 +36,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
-private val REGION_OPTIONS = listOf(
-    ChoiceOption("US", "United States"),
-    ChoiceOption("GB", "United Kingdom"),
-    ChoiceOption("DE", "Germany"),
-    ChoiceOption("FR", "France"),
-    ChoiceOption("NL", "Netherlands"),
-    ChoiceOption("ES", "Spain"),
-    ChoiceOption("IT", "Italy"),
-    ChoiceOption("BR", "Brazil"),
-    ChoiceOption("IN", "India"),
-    ChoiceOption("JP", "Japan"),
-    ChoiceOption("KR", "South Korea"),
-    ChoiceOption("AU", "Australia"),
-    ChoiceOption("CA", "Canada"),
-)
-
-private val LANGUAGE_OPTIONS = listOf(
-    ChoiceOption("en", "English"),
-    ChoiceOption("es", "Spanish"),
-    ChoiceOption("de", "German"),
-    ChoiceOption("fr", "French"),
-    ChoiceOption("it", "Italian"),
-    ChoiceOption("pt", "Portuguese"),
-    ChoiceOption("nl", "Dutch"),
-    ChoiceOption("ja", "Japanese"),
-    ChoiceOption("ko", "Korean"),
-    ChoiceOption("zh", "Chinese"),
-    ChoiceOption("hi", "Hindi"),
-    ChoiceOption("ar", "Arabic"),
-)
-
 internal class YtmDeps(
     val api: InnerTubeClient,
     val credentials: EchoCredentials,

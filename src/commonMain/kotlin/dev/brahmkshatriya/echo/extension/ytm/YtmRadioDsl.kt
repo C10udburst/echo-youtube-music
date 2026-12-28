@@ -47,6 +47,7 @@ internal fun EchoScope<StandardFeedItem>.ytmRadio(deps: YtmDeps) {
                 is dev.brahmkshatriya.echo.models.Playlist ->
                     radioMixId("RDAMPL", item.id) to null
                 is dev.brahmkshatriya.echo.models.Album -> albumRadioSeed(api, item)
+                is dev.brahmkshatriya.echo.models.Artist -> artistRadioSeed(api, item)
                 else -> "RDAMVM${item.id}" to null
             }
             radio("radio:$playlistId", "${item.title} Radio") {

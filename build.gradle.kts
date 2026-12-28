@@ -7,14 +7,13 @@ echoExtensionRepo {
     version = "1.0.0"
     versionCode = 1
     minEchoVersion = "0.1.0"
-    author("Echo Community", "https://github.com/Tris4520/Echo-YTM")
-    repoUrl = "https://github.com/Tris4520/Echo-YTM"
+    author("Echo Community", "https://github.com/C10udburst/echo-youtube-music")
+    repoUrl = "https://github.com/C10udburst/echo-youtube-music"
     license = "GPL-3.0"
 
     extension("ytm") {
         name = "YouTube Music"
         description = "Stream songs, albums, artists, playlists, radio, and lyrics from YouTube Music"
-        // D2: icon shipped from src/commonMain/resources/assets (plugin asset root).
         icon = "assets/icon.png"
         tags("music", "streaming", "youtube", "ytm")
 

@@ -33,11 +33,11 @@ internal val defaultTrackActions = setOf(
     ItemAction.Play, ItemAction.Radio, ItemAction.Share, ItemAction.Like, ItemAction.Save,
 )
 
-internal val defaultContainerActions = setOf(ItemAction.Play, ItemAction.Share)
+internal val defaultContainerActions = setOf(ItemAction.Play, ItemAction.Radio, ItemAction.Share)
 
-internal val defaultAlbumActions = setOf(ItemAction.Play, ItemAction.Share, ItemAction.Save)
+internal val defaultAlbumActions = setOf(ItemAction.Play, ItemAction.Radio, ItemAction.Share, ItemAction.Save)
 
-internal val defaultArtistActions = setOf(ItemAction.Share, ItemAction.Follow)
+internal val defaultArtistActions = setOf(ItemAction.Radio, ItemAction.Share, ItemAction.Follow)
 
 
 /**

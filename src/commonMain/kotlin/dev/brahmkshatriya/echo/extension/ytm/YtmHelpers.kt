@@ -195,6 +195,22 @@ internal suspend fun albumRadioSeed(
     throw EchoError.Network(message = "Failed to seed radio for album ${album.id}").asException()
 }
 
+/**
+ * Seed an artist radio: RDAMVM does not accept channel ids, so browse the artist page and
+ * seed over its first song. Returns (playlistId, seedVideoId).
+ */
+internal suspend fun artistRadioSeed(
+    api: InnerTubeClient,
+    artist: dev.brahmkshatriya.echo.models.Artist,
+): Pair<String, String?> {
+    val root = runCatching { api.browse(browseId = artist.id) }.getOrNull()
+    val firstTrack = root?.let { parseListTracks(it).items.firstOrNull() }
+    if (firstTrack != null) {
+        return "RDAMVM${firstTrack.id}" to firstTrack.id
+    }
+    throw EchoError.Network(message = "Failed to seed radio for artist ${artist.id}").asException()
+}
+
 internal fun extractQueryParam(url: String, key: String): String? {
     val query = url.substringAfter("?", "").substringBefore("#")
     if (query.isEmpty()) return null
