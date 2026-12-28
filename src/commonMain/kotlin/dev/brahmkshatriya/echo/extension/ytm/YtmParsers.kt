@@ -990,6 +990,18 @@ internal object YtmParsers {
             .take(8)
     }
 
+    /**
+     * Listening-history ping data from a player response (limusic `playback_ping` /
+     * SimpMusic `initPlayback`): `playbackTracking.videostatsPlaybackUrl.baseUrl` plus the
+     * response's `cpn`. Both are required for the ping; either missing means no reporting.
+     */
+    fun extractPlaybackTracking(playerRoot: JsonObject): Pair<String?, String?> {
+        val tracking = playerRoot.obj("playbackTracking")
+        val url = tracking?.obj("videostatsPlaybackUrl")?.str("baseUrl")
+            ?.takeIf { it.isNotBlank() }
+        return url to playerRoot.str("cpn")?.takeIf { it.isNotBlank() }
+    }
+
     fun extractTrackFromPlayer(
         fallback: Track,
         playerRoot: JsonObject,
@@ -997,6 +1009,7 @@ internal object YtmParsers {
         videoFormats: List<YtmVideoFormat>,
         resolvedAtMs: Long? = null,
         expiresAtMs: Long? = null,
+        resolvedClientName: String? = null,
     ): Track {
         val vd = playerRoot.obj("videoDetails")
         val title = vd?.str("title")?.takeIf { it.isNotBlank() } ?: fallback.title
@@ -1067,6 +1080,18 @@ internal object YtmParsers {
             fallback.type == Track.Type.HorizontalVideo
         // Echo 0.2.0 does not have a finished video player yet, so expose audio-only Opus streams
         // and keep Track.Type.Song so the player renders album artwork instead of a black surface.
+        // Listening history: carry the player response's videostats ping data in the track
+        // extras so tracker { mark } can report the play later (see YtmHistory.kt).
+        val (pingUrl, pingCpn) = extractPlaybackTracking(playerRoot)
+        val pingUa = (audioStreamables.firstOrNull() ?: videoStreamables.firstOrNull())?.let { st ->
+            st.extras["ua"]
+        }
+        val historyExtras = buildMap {
+            if (!pingUrl.isNullOrBlank()) put(YtmHistoryExtras.PLAYBACK_URL, pingUrl)
+            if (!pingCpn.isNullOrBlank()) put(YtmHistoryExtras.CPN, pingCpn)
+            if (!resolvedClientName.isNullOrBlank()) put(YtmHistoryExtras.CLIENT, resolvedClientName)
+            if (!pingUa.isNullOrBlank()) put(YtmHistoryExtras.USER_AGENT, pingUa)
+        }
         return fallback.copy(
             title = title,
             type = if (isOfficialVideo) Track.Type.Song else fallback.type,
@@ -1075,6 +1100,7 @@ internal object YtmParsers {
             cover = thumb,
             streamables = audioStreamables,
             actions = if (fallback.actions.isEmpty()) defaultTrackActions else fallback.actions,
+            extras = fallback.extras + historyExtras,
         )
     }
 }

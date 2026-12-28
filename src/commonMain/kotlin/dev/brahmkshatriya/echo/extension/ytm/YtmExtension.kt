@@ -106,6 +106,16 @@ val ytmExtension = extension {
     regionSetting.onChange { value -> api.gl = value }
     languageSetting.onChange { value -> api.hl = value }
 
+    // "Send listening history to Google" (default OFF): reports plays to the player
+    // response's videostats ping so YouTube's recommendations see them. Signed-in only.
+    val sendListeningHistory by settings.switch(
+        "send_listening_history",
+        "Send listening history to Google",
+        false,
+        "Upload your listening history to YouTube Music so recommendations improve. " +
+            "Works only when signed in.",
+    )
+
     // B7: client versions/user agents are settings-driven; keep the client in sync with them.
     val clientConfig = YtmClientConfig(settings)
     settings.onChange { _, _ -> clientConfig.applyTo(api) }
@@ -376,6 +386,7 @@ val ytmExtension = extension {
                 resolved.videoFormats,
                 resolvedAtMs = resolved.resolvedAtMs,
                 expiresAtMs = resolved.expiresAtMs,
+                resolvedClientName = resolved.clientName,
             )
         }
         chapters { track ->
@@ -614,6 +625,30 @@ val ytmExtension = extension {
                 )
             }
             YtmParsers.parseWatchNextTracks(root)
+        }
+    }
+
+    // Listening-history reporting: Echo fires `mark` once per play, at the threshold position.
+    // Gated on the toggle + sign-in; every failure is swallowed so playback is never affected
+    // (same latch semantics as limusic's history_pinged / SimpMusic's sendBackToGoogle).
+    tracker {
+        mark {
+            thresholdMs { details ->
+                historyThresholdMs(details.durationMs ?: details.track.durationMs)
+            }
+            handle { details ->
+                if (!canReportListeningHistory(sendListeningHistory.value, api.isAuthenticated)) {
+                    return@handle
+                }
+                val reported = runCatching {
+                    api.sendListeningHistoryPing(details.track.extras)
+                }.onFailure {
+                    logger.warn("Failed to send listening history for ${details.track.id}")
+                }.getOrDefault(false)
+                if (!reported) {
+                    logger.debug("Listening history ping skipped for ${details.track.id}")
+                }
+            }
         }
     }
 
