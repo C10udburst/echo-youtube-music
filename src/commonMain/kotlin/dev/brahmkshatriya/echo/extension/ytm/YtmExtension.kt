@@ -4,6 +4,7 @@ import dev.brahmkshatriya.echo.Extension
 import dev.brahmkshatriya.echo.dsl.extension
 import dev.brahmkshatriya.echo.models.Account
 import dev.brahmkshatriya.echo.models.AuthResult
+import dev.brahmkshatriya.echo.models.ChoiceOption
 import dev.brahmkshatriya.echo.models.DeepLinkTarget
 import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.FormField
@@ -22,6 +23,37 @@ import dev.brahmkshatriya.echo.models.toFeedPage
 import dev.brahmkshatriya.echo.models.toStreamMedia
 import dev.brahmkshatriya.echo.models.track
 
+private val REGION_OPTIONS = listOf(
+    ChoiceOption("US", "United States"),
+    ChoiceOption("GB", "United Kingdom"),
+    ChoiceOption("DE", "Germany"),
+    ChoiceOption("FR", "France"),
+    ChoiceOption("NL", "Netherlands"),
+    ChoiceOption("ES", "Spain"),
+    ChoiceOption("IT", "Italy"),
+    ChoiceOption("BR", "Brazil"),
+    ChoiceOption("IN", "India"),
+    ChoiceOption("JP", "Japan"),
+    ChoiceOption("KR", "South Korea"),
+    ChoiceOption("AU", "Australia"),
+    ChoiceOption("CA", "Canada"),
+)
+
+private val LANGUAGE_OPTIONS = listOf(
+    ChoiceOption("en", "English"),
+    ChoiceOption("es", "Spanish"),
+    ChoiceOption("de", "German"),
+    ChoiceOption("fr", "French"),
+    ChoiceOption("it", "Italian"),
+    ChoiceOption("pt", "Portuguese"),
+    ChoiceOption("nl", "Dutch"),
+    ChoiceOption("ja", "Japanese"),
+    ChoiceOption("ko", "Korean"),
+    ChoiceOption("zh", "Chinese"),
+    ChoiceOption("hi", "Hindi"),
+    ChoiceOption("ar", "Arabic"),
+)
+
 private object YtmSearchParams {
     const val SONGS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
     const val VIDEOS = "EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D"
@@ -37,7 +69,21 @@ val ytmExtension = extension {
     // Capture the logger: @DslMarker scopes inside auth {} hide the outer EchoScope.log.
     val logger = log
 
+    // A6: region (gl) and language (hl) feed InnerTubeClient.buildContext on every request.
+    val regionSetting by settings.choice(
+        "region", "Region", REGION_OPTIONS, "US",
+        "Content region used for charts, availability, and search results",
+    )
+    val languageSetting by settings.choice(
+        "language", "Language", LANGUAGE_OPTIONS, "en",
+        "Display language for YouTube Music metadata",
+    )
+    regionSetting.onChange { value -> api.gl = value }
+    languageSetting.onChange { value -> api.hl = value }
+
     onStart {
+        api.gl = regionSetting.value
+        api.hl = languageSetting.value
         val savedCookie = runCatching { credentials.get("ytm_cookie") }.getOrNull()
         if (!savedCookie.isNullOrBlank()) {
             api.cookie = savedCookie
