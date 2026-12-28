@@ -250,6 +250,18 @@ internal fun parseArtistHeader(id: String, root: JsonObject, fallbackName: Strin
 
 
 internal fun parseListTracks(root: JsonObject, parentAlbum: Album? = null): FeedPage<Track> {
+    // Every shape this parser reads is wrapped in one of these containers; a response
+    // with none of them is unrecognised, not "an empty playlist".
+    if (
+        !root.containsKey("contents") && !root.containsKey("continuationContents") &&
+        !root.containsKey("onResponseReceivedActions") && !root.containsKey("onResponseReceivedEndpoints")
+    ) {
+        unrecognizedResponse(
+            "parseListTracks",
+            "contents, continuationContents, or onResponseReceivedActions/"
+                + "onResponseReceivedEndpoints",
+        )
+    }
     val secondary = root.obj("contents")
         ?.obj("twoColumnBrowseResultsRenderer")
         ?.obj("secondaryContents")
@@ -265,7 +277,12 @@ internal fun parseListTracks(root: JsonObject, parentAlbum: Album? = null): Feed
 
     // Continuation pages arrive wrapped: onResponseReceivedActions[].appendContinuationItemsAction
     // carries the rows under continuationItems (verified live on WEB_REMIX, 2026-12).
-    val appended = root.arr("onResponseReceivedActions")?.firstNotNullOfOrNull { el ->
+    // appendContinuationItemsAction can arrive under either wrapper; reading both keeps
+    // the recognised onResponseReceivedEndpoints envelope from silently yielding zero rows.
+    val appended = listOfNotNull(
+        root.arr("onResponseReceivedActions"),
+        root.arr("onResponseReceivedEndpoints"),
+    ).flatten().firstNotNullOfOrNull { el ->
         el.asObj()?.obj("appendContinuationItemsAction")
     }
     val browseShelf = (secondary ?: primary)?.arr("contents")?.firstNotNullOfOrNull { el ->
@@ -338,6 +355,20 @@ internal fun parseWatchNextTracks(root: JsonObject): FeedPage<Track> {
         ?.obj("musicQueueRenderer")?.obj("content")
         ?.obj("playlistPanelRenderer")
         ?: root.obj("continuationContents")?.obj("playlistPanelContinuation")
+
+    // A watch-next response with neither envelope is unrecognised; an empty
+    // playlistPanelRenderer/playlistPanelContinuation is a legitimate zero-track result.
+    if (
+        root.obj("contents")?.containsKey("singleColumnMusicWatchNextResultsRenderer") != true &&
+        root.obj("continuationContents")?.containsKey("playlistPanelContinuation") != true
+    ) {
+        unrecognizedResponse(
+            "parseWatchNextTracks",
+            "contents.singleColumnMusicWatchNextResultsRenderer.tabs[].tabRenderer.content."
+                + "musicQueueRenderer.content.playlistPanelRenderer or "
+                + "continuationContents.playlistPanelContinuation",
+        )
+    }
 
     val tracks = playlistPanel?.arr("contents")?.mapNotNull { el ->
         val renderer = el.asObj()?.obj("playlistPanelVideoRenderer") ?: return@mapNotNull null

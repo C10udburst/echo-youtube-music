@@ -4,6 +4,7 @@ import dev.brahmkshatriya.echo.models.Account
 import dev.brahmkshatriya.echo.models.Album
 import dev.brahmkshatriya.echo.models.Artist
 import dev.brahmkshatriya.echo.models.Chapter
+import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.FeedPage
 import dev.brahmkshatriya.echo.models.FeedRef
 import dev.brahmkshatriya.echo.models.ImageSource
@@ -20,6 +21,7 @@ import dev.brahmkshatriya.echo.models.Tab
 import dev.brahmkshatriya.echo.models.Track
 import dev.brahmkshatriya.echo.models.album
 import dev.brahmkshatriya.echo.models.artist
+import dev.brahmkshatriya.echo.models.asException
 import dev.brahmkshatriya.echo.models.playlist
 import dev.brahmkshatriya.echo.models.toFeedPage
 import dev.brahmkshatriya.echo.models.toImageSource
@@ -59,7 +61,27 @@ internal fun extractContinuation(sectionList: JsonObject?): String? {
 }
 
 
+/**
+ * Throw when a 200 response holds NONE of the content envelopes a parser knows how to
+ * read — an unrecognised shape is a real failure, not an empty result. Distinct from a
+ * recognised envelope that legitimately contains zero rows, which still returns empty.
+ */
+internal fun unrecognizedResponse(parser: String, expected: String): Nothing =
+    throw EchoError.Custom(
+        "unrecognized_response",
+        "YouTube Music $parser received an unrecognised response shape; expected $expected",
+    ).asException()
+
+
 internal fun extractBrowseTabs(root: JsonObject): List<Tab> {
+    // No browse envelope at all means the response is unrecognised; a recognised page
+    // without a chip cloud legitimately has no tabs, so only that case returns empty.
+    if (!root.containsKey("contents") && !root.containsKey("continuationContents")) {
+        unrecognizedResponse(
+            "extractBrowseTabs",
+            "a browse response with contents or continuationContents",
+        )
+    }
     val headerChips = root.obj("contents")
         ?.obj("singleColumnBrowseResultsRenderer")
         ?.arr("tabs")?.firstOrNull()?.asObj()
@@ -91,7 +113,14 @@ internal fun parseHomePage(root: JsonObject, isFirstPage: Boolean): FeedPage<Sta
         ?.obj("sectionListRenderer")
         ?: root.obj("continuationContents")?.obj("sectionListContinuation")
 
-    val items = parseSections(sectionList?.arr("contents"))
+    if (sectionList == null) {
+        unrecognizedResponse(
+            "parseHomePage",
+            "contents.singleColumnBrowseResultsRenderer.tabs[].tabRenderer.content."
+                + "sectionListRenderer or continuationContents.sectionListContinuation",
+        )
+    }
+    val items = parseSections(sectionList.arr("contents"))
     val continuation = extractContinuation(sectionList)
     val tabs = if (isFirstPage) extractBrowseTabs(root).takeIf { it.isNotEmpty() } else null
     return items.toFeedPage(nextCursor = continuation, tabs = tabs)
@@ -134,7 +163,15 @@ internal fun parseSearchPage(root: JsonObject): FeedPage<StandardFeedItem> {
         ?: root.obj("continuationContents")?.obj("musicShelfContinuation")
         ?: root.obj("continuationContents")?.obj("sectionListContinuation")
 
-    if (sectionList == null) return emptyList<StandardFeedItem>().toFeedPage()
+    // An unrecognised search response must not masquerade as "no results"; a search that
+    // genuinely has no hits still arrives as a tabbedSearchResultsRenderer envelope.
+    if (sectionList == null) {
+        unrecognizedResponse(
+            "parseSearchPage",
+            "contents.tabbedSearchResultsRenderer.tabs[].tabRenderer.content.sectionListRenderer "
+                + "or continuationContents.musicShelfContinuation/sectionListContinuation",
+        )
+    }
 
     // If continuation was a musicShelfContinuation directly
     if (sectionList.containsKey("contents") && !sectionList.containsKey("header")) {
@@ -457,5 +494,12 @@ internal fun parseArtistFeed(root: JsonObject): FeedPage<StandardFeedItem> {
         ?.obj("tabRenderer")?.obj("content")
         ?.obj("sectionListRenderer")
         ?: root.obj("continuationContents")?.obj("sectionListContinuation")
-    return parseSections(sectionList?.arr("contents")).toFeedPage(nextCursor = extractContinuation(sectionList))
+    if (sectionList == null) {
+        unrecognizedResponse(
+            "parseArtistFeed",
+            "contents.singleColumnBrowseResultsRenderer.tabs[].tabRenderer.content."
+                + "sectionListRenderer or continuationContents.sectionListContinuation",
+        )
+    }
+    return parseSections(sectionList.arr("contents")).toFeedPage(nextCursor = extractContinuation(sectionList))
 }
