@@ -738,6 +738,22 @@ internal object YtmParsers {
                 ?.obj("header")?.obj("musicDetailHeaderRenderer")
     }
 
+    // A13: flatten a parsed feed page (e.g. a filtered search response) down to its
+    // Track rows, so search-backed tabs can render as plain track lists.
+    fun collectFeedTracks(page: FeedPage<StandardFeedItem>): List<Track> {
+        val out = mutableListOf<Track>()
+        fun collect(item: StandardFeedItem) {
+            when (item) {
+                is StandardFeedItem.Media -> (item.item as? Track)?.let { out += it }
+                is StandardFeedItem.Section -> out += item.items.filterIsInstance<Track>()
+                is StandardFeedItem.TrackList -> out += item.tracks
+                else -> Unit
+            }
+        }
+        page.items.forEach(::collect)
+        return out
+    }
+
     fun parseWatchNextTracks(root: JsonObject): FeedPage<Track> {
         val playlistPanel = root.obj("contents")
             ?.obj("singleColumnMusicWatchNextResultsRenderer")

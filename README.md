@@ -25,6 +25,23 @@ Requires JDK 21.
 ./gradlew wasmWasiWasmtimeTest  # run unit tests in Wasmtime
 ```
 
+## Smoke tests
+
+The Echo Gradle plugin provides a headless host smoke test that runs against the built
+`.ewasm` package. It is **not** part of the default `build` task, so normal builds and
+unit tests stay fully offline.
+
+```bash
+./gradlew echoTest                              # offline smoke: package, instantiate, list capabilities
+./gradlew echoTest -PechoTestLive=true          # live smoke: home feed + search against real InnerTube
+./gradlew echoTest -PechoTestLive=true -PechoTestQuery="daft punk"   # choose the live search query
+```
+
+Live mode (`-PechoTestLive=true`) loads the packaged extension into the headless Echo host
+and exercises it against `music.youtube.com` (home feed, quick search, and a full search —
+no auth required). Use it when you change InnerTube request shapes or client profiles to
+catch breakage the offline unit tests can't see. `-PechoTestQuery` defaults to `electronic`.
+
 Install the `.ewasm` file directly in the Echo app (open, share, or drag-and-drop it).
 
 ## Signing in
