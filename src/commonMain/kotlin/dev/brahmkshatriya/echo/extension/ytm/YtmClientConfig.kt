@@ -66,6 +66,19 @@ internal class YtmClientConfig(settings: SettingsScope) {
         hint = "User-Agent header sent for the ANDROID_VR 1.65 fallback.",
     )
 
+    private val iphoneVersion by settings.text(
+        key = "client.iphone.version",
+        title = "iPhone (IOS) client version",
+        default = YtmClients.IPHONE.clientVersion,
+        hint = "InnerTube clientVersion sent for the iPhone (IOS) HLS client.",
+    )
+    private val iphoneUserAgent by settings.text(
+        key = "client.iphone.user_agent",
+        title = "iPhone (IOS) User-Agent",
+        default = YtmClients.IPHONE.userAgent,
+        hint = "User-Agent header sent for the iPhone (IOS) HLS client.",
+    )
+
     private val androidVr61Version by settings.text(
         key = "client.android_vr_1_61_48.version",
         title = "ANDROID_VR 1.61 client version",
@@ -87,6 +100,7 @@ internal class YtmClientConfig(settings: SettingsScope) {
             "visionos" to (visionosVersion.value to visionosUserAgent.value),
             "android_vr_1_65_10" to (androidVr65Version.value to androidVr65UserAgent.value),
             "android_vr_1_61_48" to (androidVr61Version.value to androidVr61UserAgent.value),
+            "iphone" to (iphoneVersion.value to iphoneUserAgent.value),
         )
         val overrides = buildMap {
             for (profile in YtmClients.ALL) {
