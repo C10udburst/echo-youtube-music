@@ -4,7 +4,7 @@ import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.asException
 import kotlinx.serialization.json.JsonObject
 
-/** Why a given client could not serve a track (B2/B3/B5 diagnostics). */
+/** Why a given client could not serve a track (diagnostics). */
 internal enum class YtmPlaybackIssue {
     LOGIN_REQUIRED,
     AGE_RESTRICTED,
@@ -14,7 +14,7 @@ internal enum class YtmPlaybackIssue {
     GENERIC,
 }
 
-/** Classifies an InnerTube `playabilityStatus` block (B3). */
+/** Classifies an InnerTube `playabilityStatus` block. */
 internal data class YtmPlayability(
     val status: String?,
     val reason: String?,
@@ -60,7 +60,7 @@ internal object YtmPlayabilityMapper {
         }
     }
 
-    /** The user-facing error for a refusal (B3): specific codes + reasons, not a bare no_stream. */
+    /** The user-facing error for a refusal: specific codes + reasons, not a bare no_stream. */
     fun toException(issue: YtmPlaybackIssue, status: String?, reason: String?): Exception {
         val why = listOfNotNull(status, reason).filter { it.isNotBlank() }.joinToString(": ")
         return when (issue) {
@@ -96,7 +96,7 @@ internal object YtmPlayabilityMapper {
     }
 }
 
-/** One client's answer during stream resolution (B2). */
+/** One client's answer during stream resolution. */
 internal data class YtmClientAttempt(
     val clientId: String,
     val clientName: String,

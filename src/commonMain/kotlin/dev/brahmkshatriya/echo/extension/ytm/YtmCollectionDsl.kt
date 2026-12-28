@@ -59,7 +59,7 @@ internal fun EchoScope<StandardFeedItem>.ytmAlbums(deps: YtmDeps) {
             parseListTracks(root, parentAlbum = a)
         }
         feed { a ->
-            // A13: album-screen tabs — radio-seeded recommendations plus artist-scoped
+            // Album-screen tabs — radio-seeded recommendations plus artist-scoped
             // searches (limusic more_songs()/more_cards() equivalents).
             tabs(
                 Tab("recommended", "Recommended"),
@@ -177,11 +177,11 @@ internal fun EchoScope<StandardFeedItem>.ytmPlaylists(deps: YtmDeps) {
                 }
             }
             val page = parseListTracks(root)
-            // B9: jump several pages ahead in one call where the token shape allows it.
+            // Jump several pages ahead in one call where the token shape allows it.
             YtmPagination.fetchPlaylistPageAhead({ token -> api.browse(continuation = token) }, page)
         }
         feed { pl ->
-            // A13: "Suggestions" mirrors limusic's playlist_suggestions() radio fallback —
+            // "Suggestions" mirrors limusic's playlist_suggestions() radio fallback —
             // an RDAMPL radio over the playlist, minus tracks the playlist already contains.
             tabs(Tab("suggestions", "Suggestions"))
             page { _, cursor ->

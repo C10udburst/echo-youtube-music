@@ -29,7 +29,7 @@ class YtmHlsTest {
         assertEquals("5", YtmClients.IPHONE.clientId)
         assertEquals("iphone", YtmClients.IPHONE.id)
         assertTrue(YtmClients.IPHONE.userAgent.startsWith("com.google.ios.youtube/"))
-        // Bundled for B7 settings and present in the B2 fallback chain.
+        // Bundled for  settings and present in the  fallback chain.
         assertTrue(YtmClients.ALL.contains(YtmClients.IPHONE))
         assertTrue(YtmClients.PLAYER_CLIENTS.contains(YtmClients.IPHONE))
     }
@@ -94,7 +94,7 @@ class YtmHlsTest {
     fun prefersAacLcAudioRenditionFromMaster() {
         val rendition = extractHlsAudioRendition(masterManifest, iosUa)
         assertNotNull(rendition)
-        // itag 234 (AAC-LC) wins over 233 (HE-AAC); subtitles and muxed variants are ignored.
+        // Itag 234 (AAC-LC) wins over 233 (HE-AAC); subtitles and muxed variants are ignored.
         assertEquals(234, rendition.itag)
         assertTrue(rendition.url.contains("/itag/234/"))
         assertEquals(true, rendition.isAudioOnly)
@@ -124,7 +124,7 @@ class YtmHlsTest {
         assertNull(extractHlsAudioRendition("", iosUa))
     }
 
-    // --- streamable id stability (B4 re-resolve matching) ---
+    // --- streamable id stability (re-resolve matching) ---
 
     @Test
     fun hlsStreamableIdsAreStable() {
@@ -169,7 +169,7 @@ class YtmHlsTest {
             resolvedAtMs = 1_000L,
             expiresAtMs = 2_000L,
         )
-        // C6 ordering: the plain webm stream stays first; HLS is appended as a complement.
+        // Ordering: the plain webm stream stays first; HLS is appended as a complement.
         assertEquals(2, trackOut.streamables.size)
         assertEquals("itag_251", trackOut.streamables[0].id)
 
@@ -182,7 +182,7 @@ class YtmHlsTest {
         assertEquals("https://manifest.googlevideo.com/x/playlist/index.m3u8", hlsStreamable.extras["url"])
         assertEquals(iosUa, hlsStreamable.extras["ua"])
         assertEquals("application/x-mpegURL", hlsStreamable.extras["mime"])
-        // B4 expiry metadata travels with the HLS streamable too.
+        // Expiry metadata travels with the HLS streamable too.
         assertEquals("1000", hlsStreamable.extras["fetchedAtMs"])
         assertEquals("2000", hlsStreamable.extras["expiresAtMs"])
     }

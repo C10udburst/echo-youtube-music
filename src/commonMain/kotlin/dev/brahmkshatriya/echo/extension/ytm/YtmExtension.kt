@@ -85,12 +85,12 @@ val ytmExtension = extension {
     val creds = credentials
     // Capture the logger: @DslMarker scopes inside auth {} hide the outer EchoScope.log.
     val logger = log
-    // PLAN C7/C9: capture storage-backed helpers up front; nested DSL scopes may
+    // Capture storage-backed helpers up front; nested DSL scopes may
     // shadow the outer EchoScope properties the same way they hide `log`.
     val cache = YtmResponseCache(storage)
     val suggestionPrefs = YtmSuggestionPrefs(storage)
     val cacheJson = Json { ignoreUnknownKeys = true }
-    // A6: region (gl) and language (hl) feed InnerTubeClient.buildContext on every request.
+    // Region (gl) and language (hl) feed InnerTubeClient.buildContext on every request.
     val regionSetting by settings.choice(
         "region", "Region", REGION_OPTIONS, "US",
         "Content region used for charts, availability, and search results",
@@ -115,7 +115,7 @@ val ytmExtension = extension {
 
     val deps = YtmDeps(api, credentials, logger, cache, suggestionPrefs, cacheJson) { sendListeningHistory.value }
 
-    // B7: client versions/user agents are settings-driven; keep the client in sync with them.
+    // Client versions/user agents are settings-driven; keep the client in sync with them.
     val clientConfig = YtmClientConfig(settings)
     settings.onChange { _, _ -> clientConfig.applyTo(api) }
 
@@ -127,7 +127,7 @@ val ytmExtension = extension {
         if (!savedCookie.isNullOrBlank()) {
             api.cookie = savedCookie
         }
-        // B8: reuse visitorData across sessions; persist it whenever a response mints a new one.
+        // Reuse visitorData across sessions; persist it whenever a response mints a new one.
         val savedVisitor = runCatching {
             storage.readText(EchoStorage.StorageArea.Persistent, "ytm_visitor_data")
         }.getOrNull()

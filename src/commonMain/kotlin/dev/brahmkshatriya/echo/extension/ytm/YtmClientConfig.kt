@@ -3,15 +3,15 @@ package dev.brahmkshatriya.echo.extension.ytm
 import dev.brahmkshatriya.echo.dsl.SettingsScope
 
 /**
- * B7: client profiles (versions, User-Agent strings) as settings-driven configuration.
+ * Client profiles (versions, User-Agent strings) as settings-driven configuration.
  *
  * Declares one text setting per bundled client profile — `client.<id>.version` and
  * `client.<id>.user_agent` — defaulting to the bundled values, so versions can be updated
  * without a code change when YouTube retires an old client. New clients (or other per-client
  * knobs) just add a property pair here and an entry in [YtmClients.ALL].
  *
- * Region/language (`gl`/`hl`) settings are deliberately NOT declared here — they belong to the
- * A6 settings work; this mechanism is the place they would plug into.
+ * Region/language (`gl`/`hl`) settings are deliberately NOT declared here — they live with the
+ * region/language settings feature; this mechanism is the place they would plug into.
  */
 internal class YtmClientConfig(settings: SettingsScope) {
     private val webRemixVersion by settings.text(

@@ -43,10 +43,10 @@ internal class InnerTubeClient(
     var lastPlayerProfile: YtmClientProfile? = null
         private set
 
-    /** Notified (in a suspend context) whenever visitorData is captured from a response (B8). */
+    /** Notified (in a suspend context) whenever visitorData is captured from a response. */
     var visitorDataObserver: (suspend (String) -> Unit)? = null
 
-    /** Settings-driven client overrides keyed by [YtmClientProfile.id] (B7). */
+    /** Settings-driven client overrides keyed by [YtmClientProfile.id]. */
     var clientOverrides: Map<String, YtmClientOverride> = emptyMap()
         set(value) {
             field = value.toMap()
@@ -55,7 +55,7 @@ internal class InnerTubeClient(
     val isAuthenticated: Boolean
         get() = !cookie.isNullOrBlank() && !sapisid.isNullOrBlank()
 
-    /** Applies [YtmClientOverride]s to a bundled profile (B7). */
+    /** Applies [YtmClientOverride]s to a bundled profile. */
     fun profileFor(base: YtmClientProfile): YtmClientProfile =
         base.withClientOverride(clientOverrides[base.id])
 
@@ -102,9 +102,8 @@ internal class InnerTubeClient(
     /**
      * POST an InnerTube endpoint, returning (httpStatus, parsedRoot).
      *
-     * [continuation] rides the query as `ctoken=&continuation=&type=next` (B1); [anonymous] drops
+     * [continuation] rides the query as `ctoken=&continuation=&type=next`; [anonymous] drops
      * all cookie/auth context so searches/suggestions never land in the account's YouTube history
-     * (B6).
      */
     internal suspend fun postWithStatus(
         endpoint: String,
@@ -142,7 +141,7 @@ internal class InnerTubeClient(
             }
             setBody(json.encodeToString(JsonObject.serializer(), body))
         }
-        // PLAN C3: an expired/revoked cookie shows up as 401/403; surface it as a
+        // An expired/revoked cookie shows up as 401/403; surface it as a
         // re-auth prompt instead of an opaque network failure.
         val statusCode = response.status.value
         if (isAuthenticated && (statusCode == 401 || statusCode == 403)) {
@@ -256,9 +255,9 @@ internal class InnerTubeClient(
 
     /**
      * Resolves playable formats across every InnerTube client in [YtmClients.PLAYER_CLIENTS]
-     * (B2). A client "refuses" when it answers with a non-OK playabilityStatus or an HTTP 4xx —
+     * A client "refuses" when it answers with a non-OK playabilityStatus or an HTTP 4xx —
      * a network failure says nothing about the client and never stops the fallback chain.
-     * Throws a mapped [dev.brahmkshatriya.echo.models.EchoError]-based exception (B3/B5) when
+     * Throws a mapped [dev.brahmkshatriya.echo.models.EchoError]-based exception when
      * every client fails.
      */
     suspend fun resolveMediaFormats(videoId: String): YtmResolvedMedia {
@@ -385,7 +384,7 @@ internal class InnerTubeClient(
         return response.status.value in 200..299
     }
 
-    /** Re-resolves a streamable's URL after expiry (B4); returns the fresh url + matching UA. */
+    /** Re-resolves a streamable's URL after expiry; returns the fresh url + matching UA. */
     suspend fun resolveStreamableUrl(videoId: String, streamableId: String): YtmStreamUrl {
         val resolved = resolveMediaFormats(videoId)
         if (streamableId.startsWith("v_itag_")) {
@@ -426,7 +425,7 @@ internal class InnerTubeClient(
         }
         val cipheredTotal = attempts.sumOf { it.cipheredFormats }
         if (cipheredTotal > 0) {
-            // B5: formats existed but every one needs signature deciphering — say so explicitly.
+            // Formats existed but every one needs signature deciphering — say so explicitly.
             return EchoError.Custom(
                 "ciphered_stream",
                 "YouTube returned $cipheredTotal format(s) for $videoId but all of them are " +

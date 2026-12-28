@@ -62,7 +62,7 @@ internal fun extractLyricsText(browseRoot: JsonObject): String? {
 
 
 internal fun extractSyncedLyrics(browseRoot: JsonObject): Lyrics.Line? {
-    // PLAN C5: tolerate both the timedLyricsModel wrapper and a bare lyricsData
+    // Tolerate both the timedLyricsModel wrapper and a bare lyricsData
     // so a profile response-shape change doesn't kill synced lyrics entirely.
     val data = findObjectByKey(browseRoot, "timedLyricsModel")
         ?.obj("lyricsData")?.arr("timedLyricsData")

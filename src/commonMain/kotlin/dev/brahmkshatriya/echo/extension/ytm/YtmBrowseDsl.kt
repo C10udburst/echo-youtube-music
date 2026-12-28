@@ -79,13 +79,13 @@ internal fun EchoScope<StandardFeedItem>.ytmLibrary(deps: YtmDeps) {
                 Tab("moods", "Moods & Genres", mapOf("browseId" to "FEmusic_moods_and_genres")),
             )
             page { tab, cursor ->
-                // PLAN C10: friendly sign-in prompt instead of a raw error for guests.
+                // Friendly sign-in prompt instead of a raw error for guests.
                 if (!api.isAuthenticated) {
                     throw EchoError.LoginRequired.asException(
                         "Sign in to YouTube Music to see your library, liked songs, and playlists.",
                     )
                 }
-                // PLAN C3: if the cookie no longer maps to an account, clear it so
+                // If the cookie no longer maps to an account, clear it so
                 // the next action offers a fresh sign-in (throttled to one probe).
                 @OptIn(ExperimentalTime::class)
                 val nowMs = Clock.System.now().toEpochMilliseconds()
@@ -123,7 +123,7 @@ internal fun EchoScope<StandardFeedItem>.ytmDynamicFeeds(deps: YtmDeps) {
         feed { ref ->
             page { _, cursor ->
                 val browseId = ref.extras["browseId"] ?: ref.id
-                // PLAN C10: library/personalized browse ids only work signed in;
+                // Library/personalized browse ids only work signed in;
                 // explain that instead of failing with a raw parse/network error.
                 if (browseId.isLibraryScoped() && !api.isAuthenticated) {
                     throw EchoError.LoginRequired.asException(

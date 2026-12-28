@@ -46,10 +46,10 @@ internal fun EchoScope<StandardFeedItem>.ytmSearch(deps: YtmDeps) {
         suggestions {
             load { query ->
                 if (query.isBlank()) return@load emptyList()
-                // B6: typed-ahead suggestions never carry the account, so they cannot land in
+                // Typed-ahead suggestions never carry the account, so they cannot land in
                 // the user's YouTube search history.
                 val root = api.searchSuggestions(query, anonymous = true)
-                // PLAN C9: hide history suggestions the user has deleted client-side.
+                // Hide history suggestions the user has deleted client-side.
                 suggestionPrefs.filter(parseSearchSuggestions(root))
             }
             delete { item ->
@@ -69,7 +69,7 @@ internal fun EchoScope<StandardFeedItem>.ytmSearch(deps: YtmDeps) {
             )
             page { tab, cursor ->
                 val root = if (cursor != null) {
-                    // B6: continuation pages name no query; keep them anonymous.
+                    // Continuation pages name no query; keep them anonymous.
                     api.search(continuation = cursor, anonymous = true)
                 } else {
                     // The user explicitly submitted this query, so it may carry the account.

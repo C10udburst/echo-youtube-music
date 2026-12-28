@@ -32,7 +32,7 @@ import kotlinx.serialization.json.contentOrNull
 
 /**
  * The next-page continuation token from a browse/search/next response, preferring
- * `nextContinuationData.continuation` over `continuationCommand.token` (B1). Also understands
+ * `nextContinuationData.continuation` over `continuationCommand.token`. Also understands
  * the `appendContinuationItemsAction` / `reloadContinuationItemsCommand` wrappers.
  */
 internal fun extractContinuation(sectionList: JsonObject?): String? {
@@ -389,7 +389,7 @@ internal fun parseResponsiveItem(obj: JsonObject): MediaItem? {
     } == true
 
     val artists = extractArtistsFromRuns(subtitleRuns)
-    // PLAN C8: fixedColumns[0] is not always a duration (dates, indices, play
+    // fixedColumns[0] is not always a duration (dates, indices, play
     // counts); validate the m:ss shape and fall back to subtitle runs.
     val fixedColumnText = obj.arr("fixedColumns")?.firstOrNull()?.asObj()
         ?.obj("musicResponsiveListItemFixedColumnRenderer")?.obj("text")?.let(::extractText)

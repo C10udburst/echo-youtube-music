@@ -43,7 +43,7 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
 
     tracks {
         load { partial ->
-            // B2/B3/B5/C7: resolveMediaFormatsCached caches successful resolves briefly; the
+            // resolveMediaFormatsCached caches successful resolves briefly; the
             // underlying resolveMediaFormats falls back across clients and throws a mapped,
             // user-facing error (login/age/region/bot-check/ciphered) when every client fails.
             val resolved = resolveMediaFormatsCached(api, cache, cacheJson, partial.id, TTL_PLAYER_MS)
@@ -170,7 +170,7 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
                             mimeType = hlsMime,
                         )
                     }
-                    // B4: manifest URLs expire (~6h) like googlevideo URLs; re-resolve, but a
+                    // Manifest URLs expire (~6h) like googlevideo URLs; re-resolve, but a
                     // stale manifest still beats nothing.
                     val fresh = runCatching { api.resolveStreamableUrl(track.id, streamable.id) }.getOrNull()
                     if (fresh != null) {
@@ -199,7 +199,7 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
                         mimeType = mime,
                     )
                 }
-                // B4: googlevideo URLs expire (~6h); re-resolve for queues played much later.
+                // Googlevideo URLs expire (~6h); re-resolve for queues played much later.
                 // If re-resolution fails, the stale URL still beats nothing.
                 val fresh = runCatching { api.resolveStreamableUrl(track.id, streamable.id) }.getOrNull()
                 if (fresh != null) {
@@ -227,7 +227,7 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
             )
         }
         feed { t ->
-            // A13: watch-next stays the default tab; "More by Artist" mirrors limusic's
+            // Watch-next stays the default tab; "More by Artist" mirrors limusic's
             // more_songs() (song-filtered search on the artist name, paginated by continuation).
             tabs(
                 Tab("related", "Up Next"),

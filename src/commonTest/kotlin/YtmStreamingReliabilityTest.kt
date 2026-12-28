@@ -13,9 +13,9 @@ import kotlin.test.assertNull
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Tests for the B-section streaming-reliability work: continuation tokens (B1/B9),
- * playability mapping (B3), ciphered-format diagnostics (B5), stream expiry (B4) and
- * client-version overrides (B7).
+ * Tests for the streaming-reliability work: continuation tokens,
+ * playability mapping, ciphered-format diagnostics, stream expiry and
+ * client-version overrides.
  */
 class YtmStreamingReliabilityTest {
     /**
@@ -27,7 +27,7 @@ class YtmStreamingReliabilityTest {
 
     private fun json(text: String) = Json.parseToJsonElement(text).jsonObject
 
-    // --- B9: positional continuation tokens ---
+    // --- positional continuation tokens ---
 
     @Test
     fun readsThePositionOfAKnownTokenShape() {
@@ -69,7 +69,7 @@ class YtmStreamingReliabilityTest {
         assertNull(YtmContinuation.position(""))
     }
 
-    // --- B1: continuation carrier + extraction ---
+    // --- continuation carrier + extraction ---
 
     @Test
     fun buildsTheContinuationQueryCarrier() {
@@ -102,7 +102,7 @@ class YtmStreamingReliabilityTest {
         assertNull(urlDecode("100%"))
     }
 
-    // --- B3: playability mapping ---
+    // --- playability mapping ---
 
     @Test
     fun mapsPlayabilityStatusesToSpecificIssues() {
@@ -150,7 +150,7 @@ class YtmStreamingReliabilityTest {
         assertEquals("bot_check", assertIs<EchoError.Custom>(botEx.error).code)
     }
 
-    // --- B4: stream expiry ---
+    // --- stream expiry ---
 
     @Test
     fun parsesStreamExpiryFromEitherJsonShape() {
@@ -161,7 +161,7 @@ class YtmStreamingReliabilityTest {
         assertNull(parseStreamExpiryMs(json("""{ "streamingData": {} }""")))
     }
 
-    // --- B5: ciphered-format diagnostics ---
+    // --- ciphered-format diagnostics ---
 
     @Test
     fun countsCipheredFormats() {
@@ -178,7 +178,7 @@ class YtmStreamingReliabilityTest {
         assertEquals(0, countCipheredFormats(json("""{ "streamingData": {} }""")))
     }
 
-    // --- B7: client overrides ---
+    // --- client overrides ---
 
     @Test
     fun appliesClientVersionOverrides() {
@@ -195,7 +195,7 @@ class YtmStreamingReliabilityTest {
         )
     }
 
-    // --- B9 integration: page-ahead merge ---
+    // ---  integration: page-ahead merge ---
 
     private fun itemJson(videoId: String): String =
         """

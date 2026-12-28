@@ -69,7 +69,7 @@ internal fun EchoScope<StandardFeedItem>.ytmLyrics(deps: YtmDeps) {
 
     lyrics {
         forTrack { t, _ ->
-            // PLAN C5: cache the lyrics-tab lookup (including "no lyrics" results)
+            // Cache the lyrics-tab lookup (including "no lyrics" results)
             // so reopening lyrics does not trigger a full next() request each time.
             val cacheKey = "lyrics-id:${t.id}"
             val cached = cache.get(cacheKey, TTL_LYRICS_MS)
@@ -91,7 +91,7 @@ internal fun EchoScope<StandardFeedItem>.ytmLyrics(deps: YtmDeps) {
         }
         load { lyr ->
             // Only IOS_MUSIC returns time-synced lyrics (timedLyricsModel); if that
-            // profile fails or returns nothing, plain WEB_REMIX lyrics still work (C5).
+            // profile fails or returns nothing, plain WEB_REMIX lyrics still work.
             val synced = runCatching {
                 val iosRoot = cachedJsonObject(cache, cacheJson, "lyrics-ios:${lyr.id}", TTL_LYRICS_MS, api.isAuthenticated) {
                     api.browse(browseId = lyr.id, profile = YtmClients.IOS_MUSIC)

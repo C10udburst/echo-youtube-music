@@ -128,7 +128,7 @@ internal fun extractAlbumAudioPlaylistId(root: JsonObject): String? {
 
 /**
  * The next-page continuation token from a browse/search/next response, preferring
- * `nextContinuationData.continuation` over `continuationCommand.token` (B1). Also understands
+ * `nextContinuationData.continuation` over `continuationCommand.token`. Also understands
  * the `appendContinuationItemsAction` / `reloadContinuationItemsCommand` wrappers.
  */
 
@@ -303,11 +303,7 @@ internal fun extractDetailHeader(root: JsonObject): JsonObject? {
             ?.obj("header")?.obj("musicDetailHeaderRenderer")
 }
 
-// A13: flatten a parsed feed page (e.g. a filtered search response) down to its
-// Track rows, so search-backed tabs can render as plain track lists.
-
-
-// A13: flatten a parsed feed page (e.g. a filtered search response) down to its
+// Flatten a parsed feed page (e.g. a filtered search response) down to its
 // Track rows, so search-backed tabs can render as plain track lists.
 internal fun collectFeedTracks(page: FeedPage<StandardFeedItem>): List<Track> {
     val out = mutableListOf<Track>()
@@ -399,5 +395,3 @@ internal fun findObjectByKey(element: kotlinx.serialization.json.JsonElement, ta
     }
     return null
 }
-
-/** Formats YouTube served ciphered (signatureCipher/cipher, no plain url) — B5 diagnostics. */

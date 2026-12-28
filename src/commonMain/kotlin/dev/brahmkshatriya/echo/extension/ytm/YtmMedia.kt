@@ -21,7 +21,7 @@ internal data class YtmAudioFormat(
     val sampleRate: Int?,
     val contentLength: Long?,
     val userAgent: String,
-    // PLAN C6: raw mimeType keeps the codecs= parameter for accurate labelling.
+    // Raw mimeType keeps the codecs= parameter for accurate labelling.
     val rawMimeType: String = mimeType,
 )
 
@@ -61,9 +61,9 @@ internal data class YtmResolvedMedia(
     val hlsFormats: List<YtmHlsFormat> = emptyList(),
     val clientName: String = "UNKNOWN",
     val resolvedAtMs: Long = 0L,
-    /** Wall-clock ms when the stream URLs in [playerRoot] expire, when YouTube said (B4). */
+    /** Wall-clock ms when the stream URLs in [playerRoot] expire, when YouTube said. */
     val expiresAtMs: Long? = null,
-    /** Formats present but carrying signatureCipher/cipher instead of a plain url (B5). */
+    /** Formats present but carrying signatureCipher/cipher instead of a plain url. */
     val cipheredFormatCount: Int = 0,
 )
 

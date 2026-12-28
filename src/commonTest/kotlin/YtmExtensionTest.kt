@@ -61,7 +61,7 @@ class YtmExtensionTest {
             assertTrue(Capability.Save in extension.capabilities)
             assertTrue(Capability.Follow in extension.capabilities)
             assertTrue(Capability.Share in extension.capabilities)
-            // A13: related feeds on tracks, albums, and playlists.
+            // Related feeds on tracks, albums, and playlists.
             assertTrue(Capability.TrackFeed in extension.capabilities)
             assertTrue(Capability.AlbumFeed in extension.capabilities)
             assertTrue(Capability.PlaylistFeed in extension.capabilities)
@@ -100,7 +100,7 @@ class YtmExtensionTest {
         assertEquals(3_725_000L, parseDurationMs("1:02:05"))
         assertNull(parseDurationMs(null))
         assertNull(parseDurationMs("Live"))
-        // C8: bare numbers and dates are not durations.
+        // Bare numbers and dates are not durations.
         assertNull(parseDurationMs("2024"))
         assertNull(parseDurationMs("42"))
         assertNull(parseDurationMs("2:"))
@@ -173,7 +173,7 @@ class YtmExtensionTest {
 
         val formats = extractAudioFormats(json, "test-ua")
         assertEquals(2, formats.size)
-        // webm/opus preferred but AAC retained as fallback (C6)
+        // Webm/opus preferred but AAC retained as fallback
         assertEquals(251, formats.first().itag)
         assertEquals(140, formats.last().itag)
         assertEquals("OPUS", codecLabel(formats.first().rawMimeType))
@@ -326,7 +326,7 @@ class YtmExtensionTest {
     fun radioMixIdNeverManglesRdIds() {
         assertEquals("RDAMPLPL123", radioMixId("RDAMPL", "PL123"))
         assertEquals("RDAMPLPL123", radioMixId("RDAMPL", "VLPL123"))
-        // Already-RD ids pass through untouched — never VLRD... (C2 interaction).
+        // Already-RD ids pass through untouched — never VLRD....
         assertEquals("RDAEMXYZ", radioMixId("RDAMPL", "RDAEMXYZ"))
         assertEquals("RDAEMXYZ", radioMixId("RDAMPL", "VLRDAEMXYZ"))
     }

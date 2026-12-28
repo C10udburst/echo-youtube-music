@@ -44,14 +44,14 @@ internal const val TTL_PLAYER_MS = 10 * 60 * 1000L
 internal const val TTL_LYRICS_MS = 24 * 60 * 60 * 1000L
 internal const val SESSION_CHECK_INTERVAL_MS = 5 * 60 * 1000L
 
-// PLAN C2: never double-prefix ids that already carry a YouTube browse prefix.
+// Never double-prefix ids that already carry a YouTube browse prefix.
 internal fun normalizePlaylistBrowseId(id: String): String = when {
     id.startsWith("MPREb_") || id.startsWith("RD") -> id
     id.startsWith("VL") || id.startsWith("PL") -> id
     else -> "VL$id"
 }
 
-// PLAN C10: browse ids that only work for a signed-in account.
+// Browse ids that only work for a signed-in account.
 internal fun String.isLibraryScoped(): Boolean =
     startsWith("FEmusic_library") ||
         startsWith("FEmusic_liked") ||
@@ -59,7 +59,7 @@ internal fun String.isLibraryScoped(): Boolean =
         startsWith("FEmusic_history") ||
         startsWith("FEmusic_mood")
 
-// PLAN C3: an empty account menu means the stored cookie no longer maps to an
+// An empty account menu means the stored cookie no longer maps to an
 // account; clear it so the user gets a clean "sign in again" path.
 internal suspend fun verifyYtmSession(
     api: InnerTubeClient,
@@ -76,9 +76,9 @@ internal suspend fun verifyYtmSession(
     )
 }
 
-// PLAN C7: cache player resolutions per video so reloading a track does not
+// Cache player resolutions per video so reloading a track does not
 // re-run the multi-client resolve; successful results only, short TTL.
-// B4 metadata (resolvedAt/expiresAt) travels in the envelope so cached entries
+// metadata (resolvedAt/expiresAt) travels in the envelope so cached entries
 // still know when their URLs go stale.
 internal suspend fun resolveMediaFormatsCached(
     api: InnerTubeClient,
@@ -157,7 +157,7 @@ private fun parseCachedHlsFormats(root: JsonObject, fallbackUserAgent: String): 
 private const val STREAM_EXPIRY_MARGIN_MS = 10 * 60 * 1000L
 private const val STREAM_MAX_CACHED_AGE_MS = 5 * 60 * 60 * 1000L
 
-/** B4: true when a cached stream URL is expired or close enough to expiry to refresh. */
+/** true when a cached stream URL is expired or close enough to expiry to refresh. */
 internal fun streamIsStale(extras: Map<String, String>): Boolean {
     val now = nowEpochMs()
     extras["expiresAtMs"]?.toLongOrNull()?.let { return now >= it - STREAM_EXPIRY_MARGIN_MS }
@@ -167,7 +167,7 @@ internal fun streamIsStale(extras: Map<String, String>): Boolean {
 
 /**
  * Build an RD mix id from a raw playlist id defensively: strip a single VL prefix and pass
- * already-RD ids through untouched (interacts with C2 — never produce VLRD... ids).
+ * already-RD ids through untouched — never produce VLRD... ids.
  */
 internal fun radioMixId(prefix: String, rawId: String): String {
     val id = rawId.removePrefix("radio:").removePrefix("VL")

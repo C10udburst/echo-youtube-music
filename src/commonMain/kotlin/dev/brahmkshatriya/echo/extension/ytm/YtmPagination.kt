@@ -6,7 +6,7 @@ import dev.brahmkshatriya.echo.models.toFeedPage
 import kotlinx.serialization.json.JsonObject
 
 /**
- * B9: large-playlist pagination jumps (limusic #536).
+ * large-playlist pagination jumps (limusic #536).
  *
  * A playlist continuation token encodes the position of the page it points at, so pages beyond
  * the next one can be requested directly (`YtmContinuation.at`) instead of walking one token at

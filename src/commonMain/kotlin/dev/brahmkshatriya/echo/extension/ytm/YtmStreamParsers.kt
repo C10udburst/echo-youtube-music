@@ -37,7 +37,7 @@ import kotlinx.serialization.json.contentOrNull
 internal const val HLS_MANIFEST_MIME = "application/x-mpegURL"
 
 
-/** Formats YouTube served ciphered (signatureCipher/cipher, no plain url) — B5 diagnostics. */
+/** Formats YouTube served ciphered (signatureCipher/cipher, no plain url) — reported explicitly. */
 internal fun countCipheredFormats(playerRoot: JsonObject): Int {
     val streaming = playerRoot.obj("streamingData") ?: return 0
     var count = 0
@@ -54,13 +54,13 @@ internal fun countCipheredFormats(playerRoot: JsonObject): Int {
 }
 
 /**
- * Stream URL lifetime in ms, from `streamingData.expiresInSeconds` (B4). YouTube sends it as
+ * Stream URL lifetime in ms, from `streamingData.expiresInSeconds`. YouTube sends it as
  * a string on some clients ("21540"), a number on others.
  */
 
 
 /**
- * Stream URL lifetime in ms, from `streamingData.expiresInSeconds` (B4). YouTube sends it as
+ * Stream URL lifetime in ms, from `streamingData.expiresInSeconds`. YouTube sends it as
  * a string on some clients ("21540"), a number on others.
  */
 internal fun parseStreamExpiryMs(playerRoot: JsonObject): Long? {
@@ -95,7 +95,7 @@ internal fun extractAudioFormats(playerRoot: JsonObject, userAgent: String): Lis
             rawMimeType = mime,
         )
     }
-    // PLAN C6: prefer Opus (audio/webm) but never drop AAC wholesale — if the
+    // Prefer Opus (audio/webm) but never drop AAC wholesale — if the
     // webm streams turn out broken, AAC formats remain as fallbacks.
     return all.sortedWith(
         compareByDescending<YtmAudioFormat> { it.mimeType.contains("webm", ignoreCase = true) }
@@ -130,10 +130,6 @@ internal fun extractHlsFormats(playerRoot: JsonObject, userAgent: String): List<
         ),
     )
 }
-
-// #EXT-X-MEDIA attribute extractor: values are quoted (URI="…", GROUP-ID="234") or bare
-// (TYPE=AUDIO, DEFAULT=YES), so capture either form.
-
 
 // #EXT-X-MEDIA attribute extractor: values are quoted (URI="…", GROUP-ID="234") or bare
 // (TYPE=AUDIO, DEFAULT=YES), so capture either form.
@@ -181,10 +177,10 @@ internal fun extractHlsAudioRendition(masterText: String, userAgent: String): Yt
     )
 }
 
-/** Stable streamable id for an HLS format, so B4 re-resolve can find it again. */
+/** Stable streamable id for an HLS format, so  re-resolve can find it again. */
 
 
-/** Stable streamable id for an HLS format, so B4 re-resolve can find it again. */
+/** Stable streamable id for an HLS format, so  re-resolve can find it again. */
 internal fun hlsStreamableId(fmt: YtmHlsFormat): String = when {
     fmt.isAudioOnly && fmt.itag != null -> "hls_audio_${fmt.itag}"
     fmt.isAudioOnly -> "hls_audio"
@@ -306,7 +302,7 @@ internal fun extractTrackFromPlayer(
     }
     val audioStreamables = audioFormats.map { fmt ->
         val kbps = (fmt.bitrate / 1000).coerceAtLeast(1)
-        // PLAN C6: label from the actual codecs parameter, not just the container.
+        // Label from the actual codecs parameter, not just the container.
         val codec = codecLabel(fmt.rawMimeType)
             ?: if (fmt.mimeType.contains("webm")) "OPUS" else "AAC"
         Streamable(
@@ -321,7 +317,7 @@ internal fun extractTrackFromPlayer(
                 put("url", fmt.url)
                 put("ua", fmt.userAgent)
                 put("mime", fmt.mimeType)
-                // B4: let stream {} detect expired googlevideo URLs and re-resolve.
+                // Let stream {} detect expired googlevideo URLs and re-resolve.
                 resolvedAtMs?.let { put("fetchedAtMs", it.toString()) }
                 expiresAtMs?.let { put("expiresAtMs", it.toString()) }
             },
@@ -360,7 +356,7 @@ internal fun extractTrackFromPlayer(
             extras = extras,
         )
     }
-    // HLS complements the plain audio selections — appended after them so the C6 webm/AAC
+    // HLS complements the plain audio selections — appended after them so the  webm/AAC
     // ordering is untouched — and is the only selection when a SABR-only client resolved.
     val hlsStreamables = hlsFormats.map { fmt ->
         Streamable(
@@ -376,7 +372,7 @@ internal fun extractTrackFromPlayer(
                 put("mime", fmt.mimeType)
                 put("format", "hls")
                 put("hlsAudioOnly", fmt.isAudioOnly.toString())
-                // B4: same expiry/re-resolve metadata the plain streamables carry.
+                // Same expiry/re-resolve metadata the plain streamables carry.
                 resolvedAtMs?.let { put("fetchedAtMs", it.toString()) }
                 expiresAtMs?.let { put("expiresAtMs", it.toString()) }
             },

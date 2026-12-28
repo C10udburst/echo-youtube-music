@@ -62,11 +62,7 @@ internal fun extractBestThumbnail(container: JsonObject?): ImageSource.Url? {
     return url.toImageSource()
 }
 
-// PLAN C8: only accept real m:ss / h:mm:ss shapes so stray numbers (years,
-// track counts) are never parsed as durations.
-
-
-// PLAN C8: only accept real m:ss / h:mm:ss shapes so stray numbers (years,
+// Only accept real m:ss / h:mm:ss shapes so stray numbers (years,
 // track counts) are never parsed as durations.
 internal val durationShape = Regex("""^\d{1,3}(:\d{1,2}){1,2}$""")
 

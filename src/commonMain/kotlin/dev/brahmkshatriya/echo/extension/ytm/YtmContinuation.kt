@@ -3,12 +3,12 @@ package dev.brahmkshatriya.echo.extension.ytm
 /**
  * Continuation-token plumbing for InnerTube requests.
  *
- * B1: continuation requests carry the token in the query as `ctoken=<token>&continuation=<token>&type=next`
+ * continuation requests carry the token in the query as `ctoken=<token>&continuation=<token>&type=next`
  * (the carrier Metrolist and limusic use and verify live); [continuationQuery] centralises that so
  * browse/search/next continuations are all built the same way. Tokens that arrive already
  * percent-encoded are passed through the single query-encoding pass untouched.
  *
- * B9: a playlist continuation token encodes the position of the page it points at
+ * a playlist continuation token encodes the position of the page it points at
  * (limusic #536, crates/innertube/src/ctoken.rs), so the page at any position can be asked for
  * directly instead of walking one token at a time. Only the exact known protobuf shape is
  * rewritten; anything else yields null and the caller walks pages as before.
@@ -16,8 +16,8 @@ package dev.brahmkshatriya.echo.extension.ytm
  * Token shape (verified on WEB_REMIX, 2026-10-24, page 1 of a 492-track playlist):
  * ```text
  * 80226972 { 2: "VL<id>", 3: "<params>", 35: "<id>" }
- *   params = percent-encoded base64url of { 15: "PT:<pt>", 18: { 1: 570 }, 30: 0 }
- *   pt     = unpadded base64url of { 1: 103, 4: "07AAEEE4EA16ACC1" }
+ * params = percent-encoded base64url of { 15: "PT:<pt>", 18: { 1: 570 }, 30: 0 }
+ * pt     = unpadded base64url of { 1: 103, 4: "07AAEEE4EA16ACC1" }
  * ```
  * `pt.1` is the position, counting rows YouTube doesn't hand back, and `pt.4` the anchor row.
  */

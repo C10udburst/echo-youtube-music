@@ -9,7 +9,7 @@ import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 
 /**
- * TTL cache backed by EchoStorage (PLAN C7). Every operation is best-effort:
+ * TTL cache backed by EchoStorage. Every operation is best-effort:
  * storage failures degrade to uncached behaviour instead of failing requests.
  */
 internal class YtmResponseCache(private val storage: EchoStorage) {
@@ -57,7 +57,7 @@ internal suspend fun cachedJsonObject(
 }
 
 /**
- * Client-side set of removed history suggestions (PLAN C9), persisted in
+ * Client-side set of removed history suggestions, persisted in
  * persistent storage so deletions survive restarts.
  */
 internal class YtmSuggestionPrefs(private val storage: EchoStorage) {

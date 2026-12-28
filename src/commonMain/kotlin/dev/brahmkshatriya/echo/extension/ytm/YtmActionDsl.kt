@@ -104,7 +104,7 @@ internal fun EchoScope<StandardFeedItem>.ytmLinks(deps: YtmDeps) {
             }
             val listId = extractQueryParam(url, "list")
             if (!listId.isNullOrBlank()) {
-                // PLAN C2: only add the VL prefix to bare playlist ids; RD/VL/PL/
+                // Only add the VL prefix to bare playlist ids; RD/VL/PL/
                 // MPREb ids already carry their own prefix and must pass through.
                 val playlistId = when {
                     listId.startsWith("RD") || listId.startsWith("VL") ||
@@ -122,7 +122,7 @@ internal fun EchoScope<StandardFeedItem>.ytmLinks(deps: YtmDeps) {
                     val id = url.substringAfter("/browse/").substringBefore("?").substringBefore("/")
                     when {
                         id.startsWith("MPREb_") -> DeepLinkTarget.Media(album(id, id))
-                        // PLAN C2: pass playlist/radio ids through without re-prefixing.
+                        // Pass playlist/radio ids through without re-prefixing.
                         id.startsWith("VL") || id.startsWith("PL") || id.startsWith("RD") ->
                             DeepLinkTarget.Media(playlist(id, id))
                         else -> null

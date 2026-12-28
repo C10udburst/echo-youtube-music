@@ -60,7 +60,7 @@ internal fun EchoScope<StandardFeedItem>.ytmAuth(deps: YtmDeps) {
             initialUrl = "https://accounts.google.com/ServiceLogin?continue=https://music.youtube.com",
         ) {
             profile = WebProfile.Persistent("ytm-session")
-            // PLAN C4: Google's flow may land on any YouTube domain after sign-in
+            // Google's flow may land on any YouTube domain after sign-in
             // (music., www., m., or bare), so stop on any of them, not just music.
             stopUrlPattern = "^https://(?:[\\w-]+\\.)*youtube\\.com(/|\\?|$)"
             captureCookieUrls = listOf(
