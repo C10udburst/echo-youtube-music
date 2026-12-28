@@ -23,6 +23,7 @@ import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 
 internal data class YtmClientProfile(
+    val id: String,
     val clientName: String,
     val clientVersion: String,
     val clientId: String,
@@ -45,6 +46,7 @@ internal object YtmClients {
 
     // Matched to MetrolistGroup/innertubex
     val WEB_REMIX = YtmClientProfile(
+        id = "web_remix",
         clientName = "WEB_REMIX",
         clientVersion = "1.20260707.12.00",
         clientId = "67",
@@ -54,6 +56,7 @@ internal object YtmClients {
 
     // Only the iOS Music client receives time-synced lyrics (timedLyricsModel)
     val IOS_MUSIC = YtmClientProfile(
+        id = "ios_music",
         clientName = "IOS_MUSIC",
         clientVersion = "7.27.0",
         clientId = "26",
@@ -66,6 +69,7 @@ internal object YtmClients {
     )
 
     val VISIONOS = YtmClientProfile(
+        id = "visionos",
         clientName = "VISIONOS",
         clientVersion = "1.02",
         clientId = "101",
@@ -79,6 +83,7 @@ internal object YtmClients {
     )
 
     val ANDROID_VR_1_65_10 = YtmClientProfile(
+        id = "android_vr_1_65_10",
         clientName = "ANDROID_VR",
         clientVersion = "1.65.10",
         clientId = "28",
@@ -94,6 +99,7 @@ internal object YtmClients {
     )
 
     val ANDROID_VR_1_61_48 = YtmClientProfile(
+        id = "android_vr_1_61_48",
         clientName = "ANDROID_VR",
         clientVersion = "1.61.48",
         clientId = "28",
@@ -108,12 +114,132 @@ internal object YtmClients {
         includeUserAgentInContext = true,
     )
 
+    /** Every bundled profile, in the order settings are declared for them (B7). */
+    val ALL: List<YtmClientProfile> = listOf(
+        WEB_REMIX,
+        IOS_MUSIC,
+        VISIONOS,
+        ANDROID_VR_1_65_10,
+        ANDROID_VR_1_61_48,
+    )
+
     val PLAYER_FALLBACKS: List<YtmClientProfile> = listOf(
         VISIONOS,
         ANDROID_VR_1_65_10,
         ANDROID_VR_1_61_48,
     )
+
+    /** Full resolver order: the no-login clients first, WEB_REMIX as the last resort (B2). */
+    val PLAYER_CLIENTS: List<YtmClientProfile> = PLAYER_FALLBACKS + WEB_REMIX
 }
+
+/** Per-client version/User-Agent overrides sourced from settings (B7). */
+internal data class YtmClientOverride(
+    val version: String? = null,
+    val userAgent: String? = null,
+)
+
+/** Why a given client could not serve a track (B2/B3/B5 diagnostics). */
+internal enum class YtmPlaybackIssue {
+    LOGIN_REQUIRED,
+    AGE_RESTRICTED,
+    REGION_BLOCKED,
+    BOT_CHECK,
+    UNAVAILABLE,
+    GENERIC,
+}
+
+/** Classifies an InnerTube `playabilityStatus` block (B3). */
+internal data class YtmPlayability(
+    val status: String?,
+    val reason: String?,
+    val issue: YtmPlaybackIssue?,
+) {
+    val isOk: Boolean get() = issue == null
+    val detail: String get() = listOfNotNull(status, reason).joinToString(": ")
+}
+
+internal object YtmPlayabilityMapper {
+    fun evaluate(root: JsonObject): YtmPlayability {
+        val ps = root.obj("playabilityStatus")
+        val status = ps?.str("status")
+        val reason = ps?.str("reason")?.takeIf { it.isNotBlank() }
+        if (status == null || status == "OK") return YtmPlayability(status, reason, null)
+        // Reason keywords first: age gates and bot checks often arrive as LOGIN_REQUIRED or ERROR.
+        val issue = classifyReason(reason) ?: when (status) {
+            "LOGIN_REQUIRED" -> YtmPlaybackIssue.LOGIN_REQUIRED
+            "AGE_VERIFIED", "AGE_CHECK_REQUIRED" -> YtmPlaybackIssue.AGE_RESTRICTED
+            "UNPLAYABLE" -> YtmPlaybackIssue.UNAVAILABLE
+            else -> YtmPlaybackIssue.GENERIC
+        }
+        return YtmPlayability(status, reason, issue)
+    }
+
+    private fun classifyReason(reason: String?): YtmPlaybackIssue? {
+        if (reason.isNullOrBlank()) return null
+        val r = reason.lowercase()
+        return when {
+            r.contains("bot") || r.contains("captcha") || r.contains("unusual") ||
+                r.contains("automated") || r.contains("confirm you") ||
+                r.contains("sign in to confirm") -> YtmPlaybackIssue.BOT_CHECK
+            r.contains("age-restricted") || r.contains("age restricted") ||
+                r.contains("age verify") || r.contains("age-verified") ||
+                r.contains("age check") || r.contains("mature content") ||
+                r.contains("inappropriate content") -> YtmPlaybackIssue.AGE_RESTRICTED
+            r.contains("country") || r.contains("region") || r.contains("geo") ||
+                r.contains("licensed") || r.contains("not available in your") ->
+                YtmPlaybackIssue.REGION_BLOCKED
+            r.contains("private") || r.contains("removed") || r.contains("deleted") ||
+                r.contains("unavailable") || r.contains("broken") -> YtmPlaybackIssue.UNAVAILABLE
+            else -> null
+        }
+    }
+
+    /** The user-facing error for a refusal (B3): specific codes + reasons, not a bare no_stream. */
+    fun toException(issue: YtmPlaybackIssue, status: String?, reason: String?): Exception {
+        val why = listOfNotNull(status, reason).filter { it.isNotBlank() }.joinToString(": ")
+        return when (issue) {
+            YtmPlaybackIssue.LOGIN_REQUIRED -> EchoError.LoginRequired.asException(
+                "Sign in to YouTube Music to play this track" +
+                    (why.takeIf { it.isNotBlank() }?.let { " (YouTube returned $it)" } ?: ""),
+            )
+            YtmPlaybackIssue.AGE_RESTRICTED -> EchoError.Custom(
+                "age_restricted",
+                "Age-restricted and unavailable here" +
+                    (why.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""),
+            ).asException()
+            YtmPlaybackIssue.REGION_BLOCKED -> EchoError.Custom(
+                "region_blocked",
+                "Not available in your region" +
+                    (why.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""),
+            ).asException()
+            YtmPlaybackIssue.BOT_CHECK -> EchoError.Custom(
+                "bot_check",
+                "YouTube is asking for a bot check" +
+                    (why.takeIf { it.isNotBlank() }?.let { ": $it" } ?: "") +
+                    ". Try again later or sign in.",
+            ).asException()
+            YtmPlaybackIssue.UNAVAILABLE -> EchoError.Custom(
+                "unavailable",
+                "Track unavailable" + (why.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""),
+            ).asException()
+            YtmPlaybackIssue.GENERIC -> EchoError.Custom(
+                "playback_error",
+                "Playback failed" + (why.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""),
+            ).asException()
+        }
+    }
+}
+
+/** One client's answer during stream resolution (B2). */
+internal data class YtmClientAttempt(
+    val clientId: String,
+    val clientName: String,
+    val playability: YtmPlayability?,
+    val httpStatus: Int?,
+    val networkError: String?,
+    val cipheredFormats: Int,
+)
 
 internal class InnerTubeClient(
     private val http: HttpClient,
@@ -135,8 +261,21 @@ internal class InnerTubeClient(
     var lastPlayerProfile: YtmClientProfile? = null
         private set
 
+    /** Notified (in a suspend context) whenever visitorData is captured from a response (B8). */
+    var visitorDataObserver: (suspend (String) -> Unit)? = null
+
+    /** Settings-driven client overrides keyed by [YtmClientProfile.id] (B7). */
+    var clientOverrides: Map<String, YtmClientOverride> = emptyMap()
+        set(value) {
+            field = value.toMap()
+        }
+
     val isAuthenticated: Boolean
         get() = !cookie.isNullOrBlank() && !sapisid.isNullOrBlank()
+
+    /** Applies [YtmClientOverride]s to a bundled profile (B7). */
+    fun profileFor(base: YtmClientProfile): YtmClientProfile =
+        base.withClientOverride(clientOverrides[base.id])
 
     private fun resolveSapisid(rawCookie: String?): String? {
         if (rawCookie.isNullOrBlank()) return null
@@ -178,32 +317,37 @@ internal class InnerTubeClient(
         }
     }
 
-    internal suspend fun post(
+    /**
+     * POST an InnerTube endpoint, returning (httpStatus, parsedRoot).
+     *
+     * [continuation] rides the query as `ctoken=&continuation=&type=next` (B1); [anonymous] drops
+     * all cookie/auth context so searches/suggestions never land in the account's YouTube history
+     * (B6).
+     */
+    internal suspend fun postWithStatus(
         endpoint: String,
         body: JsonObject,
-        profile: YtmClientProfile = YtmClients.WEB_REMIX,
-        ctoken: String? = null,
-    ): JsonObject {
+        profile: YtmClientProfile? = null,
+        continuation: String? = null,
+        anonymous: Boolean = false,
+    ): Pair<Int, JsonObject> {
+        val resolvedProfile = profileFor(profile ?: YtmClients.WEB_REMIX)
         val url = buildString {
             append("https://music.youtube.com/youtubei/v1/")
             append(endpoint)
             append("?prettyPrint=false")
-            if (!ctoken.isNullOrBlank()) {
-                append("&ctoken=")
-                append(encodeQueryComponent(ctoken))
-                append("&continuation=")
-                append(encodeQueryComponent(ctoken))
-                append("&type=next")
+            if (!continuation.isNullOrBlank()) {
+                append(YtmContinuation.continuationQuery(continuation))
             }
         }
         val response = http.post(url) {
             contentType(ContentType.Application.Json)
-            header("User-Agent", profile.userAgent)
+            header("User-Agent", resolvedProfile.userAgent)
             header("Origin", YtmClients.ORIGIN)
             header("Referer", YtmClients.REFERER)
-            header("X-YouTube-Client-Name", profile.clientId)
-            header("X-YouTube-Client-Version", profile.clientVersion)
-            if (profile.loginSupported && !cookie.isNullOrBlank()) {
+            header("X-YouTube-Client-Name", resolvedProfile.clientId)
+            header("X-YouTube-Client-Version", resolvedProfile.clientVersion)
+            if (resolvedProfile.loginSupported && !anonymous && !cookie.isNullOrBlank()) {
                 header("Cookie", cookie!!)
                 header("X-Origin", YtmClients.ORIGIN)
                 header("X-Goog-AuthUser", authUser)
@@ -225,7 +369,6 @@ internal class InnerTubeClient(
             )
         }
         val responseText = response.bodyAsText()
-
         val root = json.parseToJsonElement(responseText).jsonObject
         if (isAuthenticated) {
             val playabilityStatus = root.obj("playabilityStatus")?.str("status")
@@ -238,55 +381,65 @@ internal class InnerTubeClient(
         if (visitorData.isNullOrBlank()) {
             root.obj("responseContext")?.str("visitorData")?.takeIf { it.isNotBlank() }?.let {
                 visitorData = it
+                visitorDataObserver?.invoke(it)
             }
         }
-        return root
+        return response.status.value to root
     }
+
+    internal suspend fun post(
+        endpoint: String,
+        body: JsonObject,
+        profile: YtmClientProfile? = null,
+        continuation: String? = null,
+        anonymous: Boolean = false,
+    ): JsonObject = postWithStatus(endpoint, body, profile, continuation, anonymous).second
 
     suspend fun browse(
         browseId: String? = null,
         params: String? = null,
         continuation: String? = null,
-        profile: YtmClientProfile = YtmClients.WEB_REMIX,
+        profile: YtmClientProfile? = null,
     ): JsonObject {
         val body = buildJsonObject {
-            put("context", buildContext(profile))
+            put("context", buildContext(profileFor(profile ?: YtmClients.WEB_REMIX)))
             if (!browseId.isNullOrBlank()) put("browseId", browseId)
             if (!params.isNullOrBlank()) put("params", params)
             if (!continuation.isNullOrBlank()) put("continuation", continuation)
         }
-        return post("browse", body, profile = profile, ctoken = continuation)
+        return post("browse", body, profile = profile, continuation = continuation)
     }
 
     suspend fun accountMenu(): JsonObject {
         val body = buildJsonObject {
-            put("context", buildContext(YtmClients.WEB_REMIX))
+            put("context", buildContext(profileFor(YtmClients.WEB_REMIX)))
             put("deviceTheme", "DEVICE_THEME_SELECTED")
             put("userInterfaceTheme", "USER_INTERFACE_THEME_DARK")
         }
-        return post("account/account_menu", body, profile = YtmClients.WEB_REMIX)
+        return post("account/account_menu", body)
     }
 
     suspend fun search(
         query: String? = null,
         params: String? = null,
         continuation: String? = null,
+        anonymous: Boolean = false,
     ): JsonObject {
         val body = buildJsonObject {
-            put("context", buildContext(YtmClients.WEB_REMIX))
+            put("context", buildContext(profileFor(YtmClients.WEB_REMIX)))
             if (!query.isNullOrBlank()) put("query", query)
             if (!params.isNullOrBlank()) put("params", params)
             if (!continuation.isNullOrBlank()) put("continuation", continuation)
         }
-        return post("search", body, ctoken = continuation)
+        return post("search", body, continuation = continuation, anonymous = anonymous)
     }
 
-    suspend fun searchSuggestions(input: String): JsonObject {
+    suspend fun searchSuggestions(input: String, anonymous: Boolean = false): JsonObject {
         val body = buildJsonObject {
-            put("context", buildContext(YtmClients.WEB_REMIX))
+            put("context", buildContext(profileFor(YtmClients.WEB_REMIX)))
             put("input", input)
         }
-        return post("music/get_search_suggestions", body)
+        return post("music/get_search_suggestions", body, anonymous = anonymous)
     }
 
     suspend fun next(
@@ -296,63 +449,174 @@ internal class InnerTubeClient(
         continuation: String? = null,
     ): JsonObject {
         val body = buildJsonObject {
-            put("context", buildContext(YtmClients.WEB_REMIX))
+            put("context", buildContext(profileFor(YtmClients.WEB_REMIX)))
             if (!videoId.isNullOrBlank()) put("videoId", videoId)
             if (!playlistId.isNullOrBlank()) put("playlistId", playlistId)
             if (!params.isNullOrBlank()) put("params", params)
             if (!continuation.isNullOrBlank()) put("continuation", continuation)
             put("isAudioOnly", true)
         }
-        return post("next", body, ctoken = continuation)
+        return post("next", body, continuation = continuation)
     }
 
     suspend fun player(
         videoId: String,
         profile: YtmClientProfile,
-    ): JsonObject {
+    ): Pair<Int, JsonObject> {
         val body = buildJsonObject {
-            put("context", buildContext(profile))
+            put("context", buildContext(profileFor(profile)))
             put("videoId", videoId)
             put("contentCheckOk", true)
             put("racyCheckOk", true)
         }
-        return post("player", body, profile = profile)
+        return postWithStatus("player", body, profile = profile)
     }
 
-    suspend fun resolveMediaFormats(videoId: String): YtmResolvedMedia? {
-        var lastResponse: JsonObject? = null
-        for (profile in YtmClients.PLAYER_FALLBACKS) {
-            val res = runCatching { player(videoId, profile) }.getOrNull() ?: continue
-            lastResponse = res
-            val status = res.obj("playabilityStatus")?.str("status")
-            if (status != "OK") continue
-            val audio = YtmParsers.extractAudioFormats(res, profile.userAgent)
-            val video = YtmParsers.extractVideoFormats(res, profile.userAgent)
-            if (audio.isNotEmpty() || video.isNotEmpty()) {
-                lastPlayerProfile = profile
-                return YtmResolvedMedia(res, audio, video)
+    /**
+     * Resolves playable formats across every InnerTube client in [YtmClients.PLAYER_CLIENTS]
+     * (B2). A client "refuses" when it answers with a non-OK playabilityStatus or an HTTP 4xx —
+     * a network failure says nothing about the client and never stops the fallback chain.
+     * Throws a mapped [dev.brahmkshatriya.echo.models.EchoError]-based exception (B3/B5) when
+     * every client fails.
+     */
+    suspend fun resolveMediaFormats(videoId: String): YtmResolvedMedia {
+        val attempts = mutableListOf<YtmClientAttempt>()
+        val nowMs = nowEpochMs()
+        for (base in YtmClients.PLAYER_CLIENTS) {
+            val profile = profileFor(base)
+            val status: Int
+            val root: JsonObject
+            try {
+                val (s, r) = player(videoId, profile)
+                status = s
+                root = r
+            } catch (e: Exception) {
+                attempts += YtmClientAttempt(
+                    profile.id, profile.clientName, null, null,
+                    networkError = e.message ?: e::class.simpleName, cipheredFormats = 0,
+                )
+                continue
             }
+            if (status == 429) {
+                throw EchoError.RateLimited().asException(
+                    "YouTube is rate-limiting playback requests; try again shortly",
+                )
+            }
+            if (status !in 200..299) {
+                // player_refused semantics: a 4xx answer is the client refusing (limusic #960).
+                attempts += YtmClientAttempt(
+                    profile.id, profile.clientName, null, status, null, cipheredFormats = 0,
+                )
+                continue
+            }
+            val playability = YtmPlayabilityMapper.evaluate(root)
+            if (!playability.isOk) {
+                attempts += YtmClientAttempt(
+                    profile.id, profile.clientName, playability, status, null, cipheredFormats = 0,
+                )
+                continue
+            }
+            val audio = YtmParsers.extractAudioFormats(root, profile.userAgent)
+            val video = YtmParsers.extractVideoFormats(root, profile.userAgent)
+            val ciphered = YtmParsers.countCipheredFormats(root)
+            if (audio.isEmpty() && video.isEmpty()) {
+                attempts += YtmClientAttempt(
+                    profile.id, profile.clientName, null, status, null, cipheredFormats = ciphered,
+                )
+                continue
+            }
+            val expiresAtMs = YtmParsers.parseStreamExpiryMs(root)?.let { nowMs + it }
+            lastPlayerProfile = profile
+            return YtmResolvedMedia(
+                playerRoot = root,
+                audioFormats = audio,
+                videoFormats = video,
+                clientName = profile.clientName,
+                resolvedAtMs = nowMs,
+                expiresAtMs = expiresAtMs,
+                cipheredFormatCount = ciphered,
+            )
         }
-        return lastResponse?.let { YtmResolvedMedia(it, emptyList(), emptyList()) }
+        throw mapResolveFailure(videoId, attempts)
     }
 
-    private fun encodeQueryComponent(value: String): String = buildString {
-        for (byte in value.encodeToByteArray()) {
-            val c = byte.toInt() and 0xFF
-            if (c in 'A'.code..'Z'.code ||
-                c in 'a'.code..'z'.code ||
-                c in '0'.code..'9'.code ||
-                c == '-'.code || c == '_'.code || c == '.'.code || c == '~'.code
-            ) {
-                append(c.toChar())
-            } else {
-                append('%')
-                append("0123456789ABCDEF"[c ushr 4])
-                append("0123456789ABCDEF"[c and 0x0F])
+    /** Re-resolves a streamable's URL after expiry (B4); returns the fresh url + matching UA. */
+    suspend fun resolveStreamableUrl(videoId: String, streamableId: String): YtmStreamUrl {
+        val resolved = resolveMediaFormats(videoId)
+        if (streamableId.startsWith("v_itag_")) {
+            val itag = streamableId.removePrefix("v_itag_").toIntOrNull()
+            val fmt = resolved.videoFormats.firstOrNull { it.itag == itag }
+                ?: resolved.videoFormats.firstOrNull()
+                ?: throw EchoError.Custom("no_stream", "Video unavailable for $videoId").asException()
+            return YtmStreamUrl(fmt.url, fmt.userAgent)
+        }
+        val itag = streamableId.removePrefix("itag_").toIntOrNull()
+        val fmt = resolved.audioFormats.firstOrNull { it.itag == itag }
+            ?: resolved.audioFormats.firstOrNull()
+            ?: throw EchoError.Custom("no_stream", "Stream unavailable for $videoId").asException()
+        return YtmStreamUrl(fmt.url, fmt.userAgent)
+    }
+
+    private fun mapResolveFailure(videoId: String, attempts: List<YtmClientAttempt>): Exception {
+        val refused = attempts.filter { it.playability != null && !it.playability.isOk }
+        // Prefer the most actionable diagnosis across clients.
+        val order = listOf(
+            YtmPlaybackIssue.LOGIN_REQUIRED,
+            YtmPlaybackIssue.BOT_CHECK,
+            YtmPlaybackIssue.AGE_RESTRICTED,
+            YtmPlaybackIssue.REGION_BLOCKED,
+            YtmPlaybackIssue.UNAVAILABLE,
+            YtmPlaybackIssue.GENERIC,
+        )
+        for (issue in order) {
+            val attempt = refused.firstOrNull { it.playability?.issue == issue } ?: continue
+            val play = attempt.playability!!
+            return YtmPlayabilityMapper.toException(issue, play.status, play.reason)
+        }
+        val cipheredTotal = attempts.sumOf { it.cipheredFormats }
+        if (cipheredTotal > 0) {
+            // B5: formats existed but every one needs signature deciphering — say so explicitly.
+            return EchoError.Custom(
+                "ciphered_stream",
+                "YouTube returned $cipheredTotal format(s) for $videoId but all of them are " +
+                    "ciphered (signatureCipher); this extension cannot decipher them. Try again " +
+                    "later — other clients sometimes serve plain URLs.",
+            ).asException()
+        }
+        val httpRefusals = attempts.filter { it.httpStatus != null }
+        if (attempts.isNotEmpty() && refused.isEmpty() && httpRefusals.isEmpty()) {
+            return EchoError.Network(
+                message = "Could not reach YouTube to resolve streams for $videoId",
+            ).asException()
+        }
+        val details = attempts.joinToString("; ") { attempt ->
+            val play = attempt.playability
+            when {
+                play != null -> "${attempt.clientName}: ${play.detail}"
+                attempt.httpStatus != null -> "${attempt.clientName}: HTTP ${attempt.httpStatus}"
+                else -> "${attempt.clientName}: ${attempt.networkError ?: "no usable formats"}"
             }
         }
+        return EchoError.Custom(
+            "playback_refused",
+            "Every InnerTube client refused playback of $videoId — $details",
+        ).asException()
     }
 }
+
+/** Settings-driven version/User-Agent substitution for a bundled client profile (B7). */
+internal fun YtmClientProfile.withClientOverride(override: YtmClientOverride?): YtmClientProfile {
+    if (override == null) return this
+    return copy(
+        clientVersion = override.version?.takeIf { it.isNotBlank() } ?: clientVersion,
+        userAgent = override.userAgent?.takeIf { it.isNotBlank() } ?: userAgent,
+    )
+}
+
+@OptIn(ExperimentalTime::class)
+internal fun nowEpochMs(): Long = Clock.System.now().toEpochMilliseconds()
+
+internal data class YtmStreamUrl(val url: String, val userAgent: String)
 
 internal data class YtmAudioFormat(
     val itag: Int,
@@ -383,6 +647,12 @@ internal data class YtmResolvedMedia(
     val playerRoot: JsonObject,
     val audioFormats: List<YtmAudioFormat>,
     val videoFormats: List<YtmVideoFormat>,
+    val clientName: String = "UNKNOWN",
+    val resolvedAtMs: Long = 0L,
+    /** Wall-clock ms when the stream URLs in [playerRoot] expire, when YouTube said (B4). */
+    val expiresAtMs: Long? = null,
+    /** Formats present but carrying signatureCipher/cipher instead of a plain url (B5). */
+    val cipheredFormatCount: Int = 0,
 )
 
 // Safe JsonElement navigation helpers
