@@ -416,15 +416,18 @@ val ytmExtension = extension {
 
     radio {
         from { item, _ ->
-            val playlistId = when (item) {
-                is dev.brahmkshatriya.echo.models.Track -> "RDAMVM${item.id}"
-                is dev.brahmkshatriya.echo.models.Playlist -> "RDAMPL${item.id.removePrefix("VL")}"
-                else -> "RDAMVM${item.id}"
+            val (playlistId, seedVideoId) = when (item) {
+                is dev.brahmkshatriya.echo.models.Track ->
+                    "RDAMVM${item.id}" to item.id
+                is dev.brahmkshatriya.echo.models.Playlist ->
+                    radioMixId("RDAMPL", item.id) to null
+                is dev.brahmkshatriya.echo.models.Album -> albumRadioSeed(api, item)
+                else -> "RDAMVM${item.id}" to null
             }
             radio("radio:$playlistId", "${item.title} Radio") {
                 cover = (item as? dev.brahmkshatriya.echo.models.MediaItem)?.cover
                 extra("playlistId", playlistId)
-                if (item is dev.brahmkshatriya.echo.models.Track) extra("videoId", item.id)
+                seedVideoId?.let { extra("videoId", it) }
             }
         }
         tracks { station, cursor ->
@@ -514,6 +517,35 @@ val ytmExtension = extension {
 private fun normalizePlaylistBrowseId(id: String): String =
     if (id.startsWith("VL") || id.startsWith("MPREb_") || id.startsWith("RD")) id else "VL$id"
 
+/**
+ * Build an RD mix id from a raw playlist id defensively: strip a single VL prefix and pass
+ * already-RD ids through untouched (interacts with C2 — never produce VLRD... ids).
+ */
+internal fun radioMixId(prefix: String, rawId: String): String {
+    val id = rawId.removePrefix("radio:").removePrefix("VL")
+    return if (id.startsWith("RD")) id else prefix + id
+}
+
+/**
+ * Seed an album radio: prefer RDAMPL over the album's own audio playlist (OLAK5uy_…),
+ * falling back to RDAMVM over the album's first track. Returns (playlistId, seedVideoId).
+ */
+private suspend fun albumRadioSeed(
+    api: InnerTubeClient,
+    album: dev.brahmkshatriya.echo.models.Album,
+): Pair<String, String?> {
+    val root = runCatching { api.browse(browseId = album.id) }.getOrNull()
+    if (root != null) {
+        YtmParsers.extractAlbumAudioPlaylistId(root)?.let { audioPlaylist ->
+            return radioMixId("RDAMPL", audioPlaylist) to null
+        }
+        val firstTrack = YtmParsers.parseListTracks(root).items.firstOrNull()
+        if (firstTrack != null) {
+            return "RDAMVM${firstTrack.id}" to firstTrack.id
+        }
+    }
+    throw EchoError.Network(message = "Failed to seed radio for album ${album.id}").asException()
+}
 
 private fun extractQueryParam(url: String, key: String): String? {
     val query = url.substringAfter("?", "").substringBefore("#")

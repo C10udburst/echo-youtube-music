@@ -25,7 +25,9 @@ import dev.brahmkshatriya.echo.models.toFeedPage
 import dev.brahmkshatriya.echo.models.toImageSource
 import dev.brahmkshatriya.echo.models.track
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 
 internal object YtmParsers {
     private val defaultTrackActions = setOf(ItemAction.Play, ItemAction.Radio, ItemAction.Share)
@@ -117,6 +119,30 @@ internal object YtmParsers {
         }
     }
 
+    /**
+     * The album's own audio playlist id (`OLAK5uy_…`), read from its track rows' watch endpoints.
+     * Scoped to `musicResponsiveListItemRenderer` rows so carousels of other albums don't leak in.
+     */
+    fun extractAlbumAudioPlaylistId(root: JsonObject): String? {
+        fun scan(el: JsonElement, insideRow: Boolean): String? = when (el) {
+            is JsonObject -> {
+                val row = insideRow || el.containsKey("musicResponsiveListItemRenderer")
+                if (row) {
+                    val pid = (el["playlistId"] as? kotlinx.serialization.json.JsonPrimitive)
+                        ?.contentOrNull
+                    if (pid != null && pid.startsWith("OLAK5uy_")) return pid
+                }
+                for (value in el.values) scan(value, row)?.let { return it }
+                null
+            }
+            is JsonArray -> {
+                for (item in el) scan(item, insideRow)?.let { return it }
+                null
+            }
+            else -> null
+        }
+        return scan(root, false)
+    }
 
     fun extractContinuation(sectionList: JsonObject?): String? {
         if (sectionList == null) return null

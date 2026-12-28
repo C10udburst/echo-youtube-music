@@ -159,6 +159,40 @@ class YtmExtensionTest {
     }
 
     @Test
+    fun extractAlbumAudioPlaylistIdScopedToTrackRows() {
+        val json = Json.parseToJsonElement(
+            """
+            {
+              "contents": {
+                "musicResponsiveListItemRenderer": {
+                  "overlay": {
+                    "playNavigationEndpoint": {
+                      "watchEndpoint": { "playlistId": "OLAK5uy_lDfMQbaDa3e8SU1vcBJDqsnqcUhgITyo" }
+                    }
+                  }
+                }
+              },
+              "carousel": {
+                "musicTwoRowItemRenderer": {
+                  "playlistId": "OLAK5uy_WRONGALBUM"
+                }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+        assertEquals("OLAK5uy_lDfMQbaDa3e8SU1vcBJDqsnqcUhgITyo", YtmParsers.extractAlbumAudioPlaylistId(json))
+    }
+
+    @Test
+    fun radioMixIdNeverManglesRdIds() {
+        assertEquals("RDAMPLPL123", radioMixId("RDAMPL", "PL123"))
+        assertEquals("RDAMPLPL123", radioMixId("RDAMPL", "VLPL123"))
+        // Already-RD ids pass through untouched — never VLRD... (C2 interaction).
+        assertEquals("RDAEMXYZ", radioMixId("RDAMPL", "RDAEMXYZ"))
+        assertEquals("RDAEMXYZ", radioMixId("RDAMPL", "VLRDAEMXYZ"))
+    }
+
+    @Test
     fun extractsContinuationToken() {
         val json = Json.parseToJsonElement(
             """
