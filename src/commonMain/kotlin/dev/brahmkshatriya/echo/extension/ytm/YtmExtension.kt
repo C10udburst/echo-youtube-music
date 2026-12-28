@@ -1,6 +1,7 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
 import dev.brahmkshatriya.echo.Extension
+import dev.brahmkshatriya.echo.dsl.EchoStorage
 import dev.brahmkshatriya.echo.dsl.extension
 import dev.brahmkshatriya.echo.models.Account
 import dev.brahmkshatriya.echo.models.AuthResult
@@ -36,15 +37,32 @@ val ytmExtension = extension {
     val creds = credentials
     // Capture the logger: @DslMarker scopes inside auth {} hide the outer EchoScope.log.
     val logger = log
+    // B7: client versions/user agents are settings-driven; keep the client in sync with them.
+    val clientConfig = YtmClientConfig(settings)
+    settings.onChange { _, _ -> clientConfig.applyTo(api) }
 
     onStart {
+        clientConfig.applyTo(api)
         val savedCookie = runCatching { credentials.get("ytm_cookie") }.getOrNull()
         if (!savedCookie.isNullOrBlank()) {
             api.cookie = savedCookie
-            log.info("YouTube Music extension started (${info.version}) [signed in=${api.isAuthenticated}]")
-        } else {
-            log.info("YouTube Music extension started (${info.version}) [guest]")
         }
+        // B8: reuse visitorData across sessions; persist it whenever a response mints a new one.
+        val savedVisitor = runCatching {
+            storage.readText(EchoStorage.StorageArea.Persistent, "ytm_visitor_data")
+        }.getOrNull()
+        if (!savedVisitor.isNullOrBlank()) {
+            api.visitorData = savedVisitor
+        }
+        api.visitorDataObserver = { value ->
+            if (runCatching {
+                    storage.writeText(EchoStorage.StorageArea.Persistent, "ytm_visitor_data", value)
+                }.isFailure
+            ) {
+                logger.warn("Failed to persist YouTube Music visitorData")
+            }
+        }
+        log.info("YouTube Music extension started (${info.version}) [signed in=${api.isAuthenticated}]")
     }
 
     auth {
@@ -177,7 +195,9 @@ val ytmExtension = extension {
         suggestions {
             load { query ->
                 if (query.isBlank()) return@load emptyList()
-                val root = api.searchSuggestions(query)
+                // B6: typed-ahead suggestions never carry the account, so they cannot land in
+                // the user's YouTube search history.
+                val root = api.searchSuggestions(query, anonymous = true)
                 YtmParsers.parseSearchSuggestions(root)
             }
         }
@@ -192,8 +212,10 @@ val ytmExtension = extension {
             )
             page { tab, cursor ->
                 val root = if (cursor != null) {
-                    api.search(continuation = cursor)
+                    // B6: continuation pages name no query; keep them anonymous.
+                    api.search(continuation = cursor, anonymous = true)
                 } else {
+                    // The user explicitly submitted this query, so it may carry the account.
                     api.search(query = query, params = tab?.extras?.get("params"))
                 }
                 YtmParsers.parseSearchPage(root)
@@ -218,8 +240,9 @@ val ytmExtension = extension {
 
     tracks {
         load { partial ->
+            // B2/B3/B5: resolveMediaFormats falls back across clients and throws a mapped,
+            // user-facing error (login/age/region/bot-check/ciphered) when every client fails.
             val resolved = api.resolveMediaFormats(partial.id)
-                ?: throw EchoError.Network(message = "Failed to load track ${partial.id}").asException()
             if (resolved.audioFormats.isEmpty() && resolved.videoFormats.isEmpty()) {
                 val reason = resolved.playerRoot.obj("playabilityStatus")?.str("reason")
                     ?: "No direct audio or video stream available"
@@ -230,6 +253,8 @@ val ytmExtension = extension {
                 resolved.playerRoot,
                 resolved.audioFormats,
                 resolved.videoFormats,
+                resolvedAtMs = resolved.resolvedAtMs,
+                expiresAtMs = resolved.expiresAtMs,
             )
         }
         stream { track, streamable ->
@@ -313,6 +338,23 @@ val ytmExtension = extension {
             val cachedUa = streamable.extras["ua"] ?: YtmClients.VISIONOS.userAgent
             val mime = streamable.extras["mime"] ?: streamable.mimeType
             if (!cachedUrl.isNullOrBlank()) {
+                if (!streamIsStale(streamable.extras)) {
+                    return@stream cachedUrl.toStreamMedia(
+                        headers = mapOf("User-Agent" to cachedUa),
+                        format = StreamMedia.Http.Format.Auto,
+                        mimeType = mime,
+                    )
+                }
+                // B4: googlevideo URLs expire (~6h); re-resolve for queues played much later.
+                // If re-resolution fails, the stale URL still beats nothing.
+                val fresh = runCatching { api.resolveStreamableUrl(track.id, streamable.id) }.getOrNull()
+                if (fresh != null) {
+                    return@stream fresh.url.toStreamMedia(
+                        headers = mapOf("User-Agent" to fresh.userAgent),
+                        format = StreamMedia.Http.Format.Auto,
+                        mimeType = mime,
+                    )
+                }
                 return@stream cachedUrl.toStreamMedia(
                     headers = mapOf("User-Agent" to cachedUa),
                     format = StreamMedia.Http.Format.Auto,
@@ -398,7 +440,9 @@ val ytmExtension = extension {
             } else {
                 api.browse(browseId = normalizePlaylistBrowseId(pl.id))
             }
-            YtmParsers.parseListTracks(root)
+            val page = YtmParsers.parseListTracks(root)
+            // B9: jump several pages ahead in one call where the token shape allows it.
+            YtmPagination.fetchPlaylistPageAhead({ token -> api.browse(continuation = token) }, page)
         }
     }
 
@@ -497,6 +541,17 @@ val ytmExtension = extension {
             }
         }
     }
+}
+
+private const val STREAM_EXPIRY_MARGIN_MS = 10 * 60 * 1000L
+private const val STREAM_MAX_CACHED_AGE_MS = 5 * 60 * 60 * 1000L
+
+/** B4: true when a cached stream URL is expired or close enough to expiry to refresh. */
+private fun streamIsStale(extras: Map<String, String>): Boolean {
+    val now = nowEpochMs()
+    extras["expiresAtMs"]?.toLongOrNull()?.let { return now >= it - STREAM_EXPIRY_MARGIN_MS }
+    extras["fetchedAtMs"]?.toLongOrNull()?.let { return now - it > STREAM_MAX_CACHED_AGE_MS }
+    return false
 }
 
 private fun normalizePlaylistBrowseId(id: String): String =
