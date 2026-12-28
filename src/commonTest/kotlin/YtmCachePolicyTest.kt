@@ -1,5 +1,6 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
+import dev.brahmkshatriya.echo.models.EchoException
 import dev.brahmkshatriya.echo.sandbox.SandboxInMemoryEchoStorage
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -7,6 +8,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -18,8 +20,14 @@ class YtmCachePolicyTest {
 
     private fun obj(text: String) = json.parseToJsonElement(text).jsonObject
 
-    /** A refusal-shaped answer: valid JSON, no shelf, so the list parses to zero rows. */
-    private fun emptyPage() = obj("""{ "responseContext": {} }""")
+    /** A recognised playlist envelope holding zero rows — the shape a refusal parses as. */
+    private fun emptyPage() = obj(
+        """
+        { "contents": { "twoColumnBrowseResultsRenderer": { "secondaryContents": {
+          "sectionListRenderer": { "contents": [
+            { "musicPlaylistShelfRenderer": { "contents": [] } } ] } } } } }
+        """.trimIndent(),
+    )
 
     /** One row of a playlist shelf, in the shape parseListTracks reads. */
     private fun pageWithOneTrack(videoId: String) = obj(
@@ -115,5 +123,12 @@ class YtmCachePolicyTest {
             }
         }
         assertEquals(1, fetches)
+    }
+
+    @Test
+    fun unrecognisedEnvelopeThrowsRatherThanParsingEmpty() {
+        // The guard above only helps a *recognised* empty page; a shape nobody recognises is a
+        // failure and must not reach the cache at all.
+        assertFailsWith<EchoException> { parseListTracks(obj("""{ "responseContext": {} }""")) }
     }
 }
