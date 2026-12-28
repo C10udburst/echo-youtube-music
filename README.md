@@ -4,43 +4,70 @@ A [Echo](https://github.com/brahmkshatriya/echo) extension that brings YouTube M
 
 ## Features
 
+### Browsing & search
 - **Home feed** — personalized shelves, charts, and genre carousels from `music.youtube.com`
-- **Search** — full-text search with suggestions and Songs / Videos / Albums / Artists / Playlists tabs
-- **Tracks** — song metadata, duration, artists, album art, explicit badges, and audio streams (Opus-preferred for desktop compatibility)
-- **Albums & playlists** — headers, track listings with pagination
+- **Search** — full-text search with tabs (Songs / Videos / Albums / Artists / Playlists), suggestions, and client-side deletion of history suggestions
+- **Albums & playlists** — headers, track listings with pagination, plus feed tabs: radio-seeded *Recommended*, *More by Artist*, *Similar Albums* (albums) and *Suggestions* (playlists)
 - **Artists** — bio, top tracks, albums, and related carousels
-- **Radio** — autoplay stations seeded from any track or playlist
-- **Library** *(sign-in required)* — liked songs, playlists, albums, and subscribed artists
-- **Lyrics** — plain and time-synced lyrics where YouTube Music provides them
-- **Deep links** — resolves `music.youtube.com` track / playlist / album / artist URLs
-- **Sign-in** — Google WebView login or paste-a-cookie login; enables library and personalized home
+- **Radio** — autoplay stations seeded from any track, playlist, or album (RD-style seeding, HLS-friendly clients)
+- **Library** *(sign-in required)* — Liked Songs, Playlists, Albums, Artists, Subscriptions, Uploads, History, and Moods & Genres tabs, with friendly sign-in prompts for guests
+- **Deep links** — resolves `music.youtube.com` track / playlist / album / artist / radio URLs
+
+### Playback
+- **Tracks** — song metadata, duration, artists, album art, explicit badges, and like/save state where known
+- **Audio streams** — Opus-preferred webm with AAC kept as fallback; codec labels reflect the real `codecs=` parameter per container
+- **HLS streams** — the iOS (`IOS`) InnerTube client serves multi-variant HLS; audio-only AAC renditions are preferred when available (verified against the Echo host's `Format.Hls` support)
+- **Stream fallback** — resolves across multiple InnerTube clients (VISIONOS → ANDROID_VR → … → WEB_REMIX last resort); player refusals, age/region restrictions, bot checks, and cipher-only formats produce specific, user-facing errors instead of silent failures
+- **Expiring URLs** — stream URLs carry their expiry and are re-resolved before they go stale, so queues played later still work
+- **Chapters** — `tracks { chapters }` parses timestamped tracklists from DJ mixes and podcast descriptions
+
+### Account & actions *(sign-in required)*
+- **Like / unlike** songs — and **save / remove** songs and albums from your library
+- **Follow / unfollow** artists and channels, with subscriber counts
+- **Share** links for tracks, playlists, albums, and artists
+- **Sign-in** — Google WebView login or paste-a-cookie login; expired sessions are detected and surfaced as a clear "sign in again" prompt
+- **Listening history** — optional *Send listening history to Google* toggle (default off) reports plays via the player-response videostats ping so YouTube's recommendations see them
+
+### Settings
+- **Region** (`gl`) and **language** (`hl`) for content and metadata
+- **Client versions / user agents** — every bundled InnerTube client profile is overridable via settings, so versions can be updated without a new extension release
+- **Send listening history to Google** (see above)
+
+### Reliability & performance
+- **Response caching** — home, search, browse, library, and player resolutions are cached with TTLs through `EchoStorage`; cache keys never mix guest and signed-in state
+- **Anonymous search** — typed-ahead suggestions and search continuations carry no account context, so browsing never pollutes your YouTube search history
+- **visitorData persistence** — reused across sessions instead of re-minted per launch
 
 ## Building
 
 Requires JDK 21.
 
 ```bash
-./gradlew echoPackage     # build build/echo/ytm-1.0.0.ewasm
-./gradlew echoCheck       # validate manifest, assets, and Wasm instantiation
-./gradlew wasmWasiWasmtimeTest  # run unit tests in Wasmtime
+./gradlew echoPackage            # build build/echo/ytm-1.0.0.ewasm
+./gradlew echoCheck              # validate manifest, assets, and Wasm instantiation
+./gradlew wasmWasiWasmtimeTest   # run unit tests in Wasmtime
 ```
 
-## Smoke tests
+## Testing
 
-The Echo Gradle plugin provides a headless host smoke test that runs against the built
-`.ewasm` package. It is **not** part of the default `build` task, so normal builds and
-unit tests stay fully offline.
+Unit tests and headless host smoke tests live in two GitHub Actions workflows:
+
+- **`Test`** (`.github/workflows/test.yml`) — runs on pull requests and pushes to `main`, plus manual dispatch:
+  - `unit-tests` — `wasmWasiWasmtimeTest` + `echoCheck` (fully offline)
+  - `offline-smoke` — `echoTest`: packages the `.ewasm`, instantiates it in a headless Echo host, and lists capabilities
+  - `live-smoke` — `echoTest -PechoTestLive=true`: exercises the packaged extension against real `music.youtube.com` InnerTube (home feed, quick search, search). Runs on pushes to `main` and manual dispatch; uses `-PechoTestQuery` to choose the search query (default `electronic`).
+- **`Build and Release`** (`.github/workflows/build.yml`) — packages the `.ewasm` and publishes nightly/tagged GitHub releases.
+
+Run them locally the same way:
 
 ```bash
-./gradlew echoTest                              # offline smoke: package, instantiate, list capabilities
-./gradlew echoTest -PechoTestLive=true          # live smoke: home feed + search against real InnerTube
-./gradlew echoTest -PechoTestLive=true -PechoTestQuery="daft punk"   # choose the live search query
+./gradlew build                                          # unit tests (offline)
+./gradlew echoTest                                       # offline smoke
+./gradlew echoTest -PechoTestLive=true                   # live smoke vs real InnerTube
+./gradlew echoTest -PechoTestLive=true -PechoTestQuery="daft punk"
 ```
 
-Live mode (`-PechoTestLive=true`) loads the packaged extension into the headless Echo host
-and exercises it against `music.youtube.com` (home feed, quick search, and a full search —
-no auth required). Use it when you change InnerTube request shapes or client profiles to
-catch breakage the offline unit tests can't see. `-PechoTestQuery` defaults to `electronic`.
+Use the live smoke whenever you change InnerTube request shapes or client profiles — it catches breakage the offline unit tests can't see.
 
 Install the `.ewasm` file directly in the Echo app (open, share, or drag-and-drop it).
 
@@ -53,8 +80,11 @@ The extension works fully as a guest. To unlock your library and personalized re
 
 ## Credits
 
-- Based on the [Echo extension template](https://github.com/brahmkshatriya/echo)
-- InnerTube approach inspired by [Tris4520/Echo-YTM](https://github.com/Tris4520/Echo-YTM) and [abhishekkchoudharyy/Eco-Youtube_Music](https://github.com/abhishekkchoudharyy/Eco-Youtube_Music)
+- Built on the [Echo extension template](https://github.com/brahmkshatriya/echo) and the [Echo](https://github.com/brahmkshatriya/echo) app by brahmkshatriya
+- InnerTube approach inspired by [Tris4520/Echo-YTM](https://github.com/Tris4520/Echo-YTM) (the original port base) and [abhishekkchoudharyy/Eco-Youtube_Music](https://github.com/abhishekkchoudharyy/Eco-Youtube_Music)
+- Streaming reliability, pagination, and endpoint knowledge (ctoken handling, positional continuation tokens, player-refusal fallback, like/subscribe/history endpoints) from [SimoHypers/limusic](https://github.com/SimoHypers/limusic)
+- Listening-history playback ping mechanism referenced from the [SimpMusic](https://github.com/maxrave-dev/simpmusic) codebase
+- Bundled InnerTube client profiles matched to [MetrolistGroup/innertubex](https://github.com/MetrolistGroup/innertubex)
 
 ## License
 
