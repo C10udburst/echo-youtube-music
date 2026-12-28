@@ -3,6 +3,7 @@ package dev.brahmkshatriya.echo.extension.ytm
 import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.asException
 import io.ktor.client.HttpClient
+import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -538,6 +539,38 @@ internal class InnerTubeClient(
             )
         }
         throw mapResolveFailure(videoId, attempts)
+    }
+
+    /**
+     * Send listening history back to Google: GET the player response's
+     * `playbackTracking.videostatsPlaybackUrl.baseUrl` (ping data must come from the track's
+     * extras, captured from the same client that issued it — limusic `register_playback`).
+     * No-op when signed out or the ping data is missing; returns true on a 2xx answer.
+     */
+    internal suspend fun sendListeningHistoryPing(trackExtras: Map<String, String>): Boolean {
+        val baseUrl = trackExtras[YtmHistoryExtras.PLAYBACK_URL]
+        val cpn = trackExtras[YtmHistoryExtras.CPN]
+        if (baseUrl.isNullOrBlank() || cpn.isNullOrBlank()) return false
+        if (!isAuthenticated) return false
+        val clientName = trackExtras[YtmHistoryExtras.CLIENT]
+            ?.takeIf { it.isNotBlank() } ?: YtmClients.WEB_REMIX.clientName
+        val profile = profileFor(
+            YtmClients.ALL.firstOrNull { it.clientName == clientName } ?: YtmClients.WEB_REMIX,
+        )
+        val userAgent = trackExtras[YtmHistoryExtras.USER_AGENT]
+            ?.takeIf { it.isNotBlank() } ?: profile.userAgent
+        val url = buildPlaybackPingUrl(baseUrl, clientName, cpn) ?: return false
+        val response = http.get(url) {
+            header("User-Agent", userAgent)
+            header("Origin", YtmClients.ORIGIN)
+            header("Referer", YtmClients.REFERER)
+            if (!cookie.isNullOrBlank()) {
+                header("Cookie", cookie!!)
+                header("X-Goog-AuthUser", authUser)
+                sapisidAuthHeader(YtmClients.ORIGIN)?.let { header("Authorization", it) }
+            }
+        }
+        return response.status.value in 200..299
     }
 
     /** Re-resolves a streamable's URL after expiry (B4); returns the fresh url + matching UA. */
