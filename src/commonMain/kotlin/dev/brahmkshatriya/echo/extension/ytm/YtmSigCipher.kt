@@ -14,15 +14,18 @@ internal data class SigStep(
     val arg: Int = 0,
 )
 
+internal data class YtmBaseJsStringTable(
+    val name: String,
+    val values: List<String>,
+)
+
 internal data class YtmPlayerCipher(
     val jsUrl: String,
     val signatureTimestamp: Int,
     val steps: List<SigStep>,
+    val nSolver: YtmCompiledNSolver? = null,
 )
 
-private val stsRegex = Regex("""signatureTimestamp:(\d+)""")
-private val doubleQuotedTableRegex = Regex("""([a-zA-Z0-9_$]+)\s*=\s*"((?:[^"\\]|\\.)+)"\.split\("([^"]+)"\)""")
-private val singleQuotedTableRegex = Regex("""([a-zA-Z0-9_$]+)\s*=\s*'((?:[^'\\]|\\.)+)'\.split\('([^']+)'\)""")
 private val helperObjectRegex = Regex("""var\s+([a-zA-Z0-9_$]+)\s*=\s*\{(.*?)\}\s*;""", RegexOption.DOT_MATCHES_ALL)
 private val helperMethodRegex = Regex("""([a-zA-Z0-9_$]+)\s*:\s*function\([^)]*\)\s*\{([^}]+)\}""")
 private val classicDecipherFnRegex = Regex(
@@ -30,32 +33,135 @@ private val classicDecipherFnRegex = Regex(
 )
 private val classicCallRegex = Regex("""([a-zA-Z0-9_$]+)\.([a-zA-Z0-9_$]+)\([^,]+,(\d+)\)""")
 
-internal fun extractSignatureTimestamp(js: String): Int? =
-    stsRegex.find(js)?.groupValues?.get(1)?.toIntOrNull()
+internal fun extractSignatureTimestamp(js: String): Int? {
+    val key = "signatureTimestamp:"
+    val idx = js.indexOf(key)
+    if (idx < 0) return null
+    val start = idx + key.length
+    var end = start
+    while (end < js.length && js[end].isDigit()) end++
+    return if (end > start) js.substring(start, end).toIntOrNull() else null
+}
 
 /**
- * Extracts `signatureTimestamp` and the 3-operation (`reverse` / `splice` / `swap`) signature
- * decipher pipeline from YouTube's `base.js`. Supports both modern string-table + XOR-indexed
- * players (2026/2027 `player_es6`) and classic direct-property players.
+ * Iteratively locates YouTube's top-level string table `z="...".split("{")` (or single-quoted)
+ * without regex alternation backtracking, preventing Wasm call-stack exhaustion on long tables.
+ */
+internal fun extractBaseJsStringTable(js: String): YtmBaseJsStringTable? {
+    val limit = minOf(js.length, 100_000)
+    var search = 0
+    while (search < limit) {
+        val splitCall = js.indexOf(".split(", search)
+        if (splitCall !in 0 until limit) return null
+        search = splitCall + 7
+        if (splitCall < 4) continue
+        val quote = js[splitCall - 1]
+        if (quote != '"' && quote != '\'') continue
+        val sepStart = splitCall + 7
+        if (sepStart + 2 >= js.length || js[sepStart] != quote) continue
+        val sepClose = js.indexOf(quote, sepStart + 1)
+        if (sepClose < 0 || sepClose + 1 >= js.length || js[sepClose + 1] != ')') continue
+        val sep = js.substring(sepStart + 1, sepClose)
+        if (sep.isEmpty()) continue
+
+        // Walk backward to the opening quote of the string literal.
+        var strOpen = splitCall - 2
+        while (strOpen >= 0) {
+            if (js[strOpen] == quote) {
+                var backslashes = 0
+                var k = strOpen - 1
+                while (k >= 0 && js[k] == '\\') {
+                    backslashes++
+                    k--
+                }
+                if (backslashes % 2 == 0) break
+            }
+            strOpen--
+        }
+        if (strOpen <= 1) continue
+
+        // Parse `<ident> =` immediately before the opening quote.
+        var eqPos = strOpen - 1
+        while (eqPos >= 0 && js[eqPos].isWhitespace()) eqPos--
+        if (eqPos <= 0 || js[eqPos] != '=') continue
+        var nameEnd = eqPos - 1
+        while (nameEnd >= 0 && js[nameEnd].isWhitespace()) nameEnd--
+        if (nameEnd < 0) continue
+        var nameStart = nameEnd
+        while (nameStart >= 0 && (js[nameStart].isLetterOrDigit() || js[nameStart] == '_' || js[nameStart] == '$')) {
+            nameStart--
+        }
+        nameStart++
+        if (nameStart > nameEnd) continue
+        val tblName = js.substring(nameStart, nameEnd + 1)
+        val raw = unescapeJsStringLiteral(js.substring(strOpen + 1, splitCall - 1))
+        val values = raw.split(sep)
+        if (values.size >= 10) {
+            return YtmBaseJsStringTable(name = tblName, values = values)
+        }
+    }
+    return null
+}
+
+private fun unescapeJsStringLiteral(raw: String): String {
+    if ('\\' !in raw) return raw
+    val sb = StringBuilder(raw.length)
+    var i = 0
+    while (i < raw.length) {
+        val c = raw[i++]
+        if (c == '\\' && i < raw.length) {
+            when (val e = raw[i++]) {
+                'n' -> sb.append('\n')
+                'r' -> sb.append('\r')
+                't' -> sb.append('\t')
+                'b' -> sb.append('\b')
+                'f' -> sb.append('\u000C')
+                '\\' -> sb.append('\\')
+                '\'' -> sb.append('\'')
+                '"' -> sb.append('"')
+                '0' -> sb.append('\u0000')
+                'x' -> {
+                    val end = (i + 2).coerceAtMost(raw.length)
+                    sb.append(raw.substring(i, end).toIntOrNull(16)?.toChar() ?: 'x')
+                    i = end
+                }
+                'u' -> {
+                    val end = (i + 4).coerceAtMost(raw.length)
+                    sb.append(raw.substring(i, end).toIntOrNull(16)?.toChar() ?: 'u')
+                    i = end
+                }
+                else -> sb.append(e)
+            }
+        } else {
+            sb.append(c)
+        }
+    }
+    return sb.toString()
+}
+
+/**
+ * Extracts `signatureTimestamp`, the 3-operation (`reverse` / `splice` / `swap`) signature
+ * decipher pipeline, and the pure-Kotlin `n`-challenge solver from YouTube's `base.js`.
  */
 internal fun parsePlayerCipher(jsUrl: String, js: String): YtmPlayerCipher? {
     val sts = extractSignatureTimestamp(js) ?: return null
-    val steps = parseTableXorCipherSteps(js) ?: parseClassicCipherSteps(js) ?: return null
-    if (steps.isEmpty()) return null
+    val table = extractBaseJsStringTable(js)
+    val steps = (if (table != null) parseTableXorCipherSteps(js, table) else null)
+        ?: parseClassicCipherSteps(js)
+        ?: emptyList()
+    val nSolver = YtmCompiledNSolver.compile(js, table)
+    if (steps.isEmpty() && nSolver == null) return null
     return YtmPlayerCipher(
         jsUrl = jsUrl,
         signatureTimestamp = sts,
         steps = steps,
+        nSolver = nSolver,
     )
 }
 
-private fun parseTableXorCipherSteps(js: String): List<SigStep>? {
-    val head = js.substring(0, minOf(js.length, 100_000))
-    val tblMatch = doubleQuotedTableRegex.find(head) ?: singleQuotedTableRegex.find(head) ?: return null
-    val tblName = tblMatch.groupValues[1]
-    val raw = tblMatch.groupValues[2]
-    val sep = tblMatch.groupValues[3]
-    val tbl = raw.split(sep)
+private fun parseTableXorCipherSteps(js: String, table: YtmBaseJsStringTable): List<SigStep>? {
+    val tblName = table.name
+    val tbl = table.values
     val splitIdx = tbl.indexOf("split")
     val joinIdx = tbl.indexOf("join")
     val revIdx = tbl.indexOf("reverse")
@@ -76,7 +182,20 @@ private fun parseTableXorCipherSteps(js: String): List<SigStep>? {
             """[a-zA-Z0-9_$]+=\1\[$escTbl\[([^\]]+)\]\]""",
         RegexOption.DOT_MATCHES_ALL,
     )
-    val seqMatch = seqRegex.find(js) ?: return null
+    var seqMatch: MatchResult? = null
+    var searchFrom = 0
+    while (searchFrom < js.length) {
+        val hit = js.indexOf(helperName, searchFrom)
+        if (hit < 0) break
+        searchFrom = hit + helperName.length
+        val after = hit + helperName.length
+        if (after >= js.length || (js[after] != '.' && js[after] != '[')) continue
+        val wStart = (hit - 220).coerceAtLeast(0)
+        val wEnd = (hit + 700).coerceAtMost(js.length)
+        seqMatch = seqRegex.find(js.substring(wStart, wEnd))
+        if (seqMatch != null) break
+    }
+    if (seqMatch == null) return null
     val splitExpr = seqMatch.groupValues[2].trim()
     val callsText = seqMatch.groupValues[3]
     val joinExpr = seqMatch.groupValues[4].trim()
@@ -202,16 +321,16 @@ private fun evalIndexExpr(expr: String, xorKey: Int?): Int? {
 internal fun decipherSignature(rawSignature: String, steps: List<SigStep>): String {
     if (rawSignature.isEmpty() || steps.isEmpty()) return rawSignature
     val chars = rawSignature.toMutableList()
-    for (step in steps) {
+    for ((op, arg) in steps) {
         if (chars.isEmpty()) break
-        when (step.op) {
+        when (op) {
             SigOp.Reverse -> chars.reverse()
             SigOp.Splice -> {
-                val drop = step.arg.coerceIn(0, chars.size)
+                val drop = arg.coerceIn(0, chars.size)
                 repeat(drop) { chars.removeAt(0) }
             }
             SigOp.Swap -> {
-                val idx = ((step.arg % chars.size) + chars.size) % chars.size
+                val idx = ((arg % chars.size) + chars.size) % chars.size
                 val tmp = chars[0]
                 chars[0] = chars[idx]
                 chars[idx] = tmp
@@ -221,25 +340,26 @@ internal fun decipherSignature(rawSignature: String, steps: List<SigStep>): Stri
     return chars.joinToString("")
 }
 
+internal fun decodeQueryComponentSafe(raw: String): String = try {
+    raw.decodeURLQueryComponent()
+} catch (_: Exception) {
+    urlDecode(raw) ?: raw
+}
+
 /**
- * Deciphers a `signatureCipher` / `cipher` query string (`s=...&sp=sig&url=...`) into a playable
- * stream URL using [steps]. Returns `null` if `url` or `s` is missing.
+ * Parses a raw `signatureCipher` / `cipher` query string (`s=...&sp=sig&url=...`) into a
+ * [YtmCipherInput], returning `null` if `url` is missing.
  */
-internal fun decipherSignatureCipher(cipherQuery: String, steps: List<SigStep>): String? {
-    if (cipherQuery.isBlank() || steps.isEmpty()) return null
+internal fun parseSignatureCipher(cipherQuery: String): YtmCipherInput? {
+    if (cipherQuery.isBlank()) return null
     var rawUrl: String? = null
-    var rawSig: String? = null
+    var rawSig = ""
     var sigParam = "signature"
     for (pair in cipherQuery.split('&')) {
         val eq = pair.indexOf('=')
         if (eq <= 0) continue
         val key = pair.substring(0, eq)
-        val rawVal = pair.substring(eq + 1)
-        val decoded = try {
-            rawVal.decodeURLQueryComponent()
-        } catch (_: Exception) {
-            urlDecode(rawVal) ?: rawVal
-        }
+        val decoded = decodeQueryComponentSafe(pair.substring(eq + 1))
         when (key) {
             "url" -> rawUrl = decoded
             "s" -> rawSig = decoded
@@ -247,8 +367,18 @@ internal fun decipherSignatureCipher(cipherQuery: String, steps: List<SigStep>):
         }
     }
     val baseUrl = rawUrl?.takeIf { it.isNotBlank() } ?: return null
-    val sig = rawSig?.takeIf { it.isNotBlank() } ?: return null
-    val deciphered = decipherSignature(sig, steps)
-    val sep = if ('?' in baseUrl) '&' else '?'
-    return "$baseUrl$sep${sigParam.encodeURLParameter()}=${deciphered.encodeURLParameter()}"
+    return YtmCipherInput(url = baseUrl, sp = sigParam, s = rawSig)
+}
+
+/**
+ * Deciphers a `signatureCipher` / `cipher` query string (`s=...&sp=sig&url=...`) into a playable
+ * stream URL using [steps]. Returns `null` if `url` or `s` is missing.
+ */
+internal fun decipherSignatureCipher(cipherQuery: String, steps: List<SigStep>): String? {
+    if (steps.isEmpty()) return null
+    val parsed = parseSignatureCipher(cipherQuery) ?: return null
+    if (parsed.s.isBlank()) return null
+    val deciphered = decipherSignature(parsed.s, steps)
+    val sep = if ('?' in parsed.url) '&' else '?'
+    return "${parsed.url}$sep${parsed.sp.encodeURLParameter()}=${deciphered.encodeURLParameter()}"
 }

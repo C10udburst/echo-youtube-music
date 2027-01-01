@@ -9,8 +9,6 @@ import dev.brahmkshatriya.echo.models.Tab
 import dev.brahmkshatriya.echo.models.asException
 import dev.brahmkshatriya.echo.models.toFeedPage
 import kotlinx.coroutines.CancellationException
-import kotlin.time.Clock
-import kotlin.time.ExperimentalTime
 import kotlinx.serialization.json.JsonObject
 
 internal const val TAB_HOME_ALL_ID = "all"
@@ -110,13 +108,7 @@ internal fun EchoScope.ytmHome(deps: YtmDeps) {
                 // Tabs are provided up front by tabs { ... }; keep page.tabs null so switching chips
                 // never clobbers the top chip bar. On continuation EOF YouTube may return a bare
                 // responseContext with no contents envelope; finish pagination cleanly.
-                if (
-                    cursor != null &&
-                    !root.containsKey("contents") &&
-                    !root.containsKey("continuationContents") &&
-                    !root.containsKey("onResponseReceivedActions") &&
-                    !root.containsKey("onResponseReceivedEndpoints")
-                ) {
+                if (cursor != null && !hasTrackListEnvelope(root)) {
                     return@page emptyList<FeedItem>().toFeedPage(nextCursor = null)
                 }
                 val page = parseHomePage(root, isFirstPage = false)
@@ -167,8 +159,7 @@ internal fun EchoScope.ytmLibrary(deps: YtmDeps) {
                 if (api.isAuthenticated) {
                     // If the cookie no longer maps to an account, clear it so
                     // the next action offers a fresh sign-in (throttled to one probe).
-                    @OptIn(ExperimentalTime::class)
-                    val nowMs = Clock.System.now().toEpochMilliseconds()
+                    val nowMs = nowEpochMs()
                     if (nowMs - deps.lastSessionCheckMs > SESSION_CHECK_INTERVAL_MS) {
                         deps.lastSessionCheckMs = nowMs
                         verifyYtmSession(api, accounts, logger)

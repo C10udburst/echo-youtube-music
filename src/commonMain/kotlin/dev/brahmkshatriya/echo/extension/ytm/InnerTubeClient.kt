@@ -298,8 +298,8 @@ internal class InnerTubeClient(
         if (indexedInputs.isEmpty()) return emptyMap()
         val solved = jsSolver.solveBatch(jsUrl, indexedInputs.map { it.second }, cipher)
         return buildMap {
-            indexedInputs.forEachIndexed { pos, (origIdx, _) ->
-                solved.getOrNull(pos)?.takeIf { it.isNotBlank() }?.let { put(origIdx, it) }
+            indexedInputs.forEachIndexed { pos, entry ->
+                solved.getOrNull(pos)?.takeIf { it.isNotBlank() }?.let { put(entry.first, it) }
             }
         }
     }
@@ -650,7 +650,7 @@ internal class InnerTubeClient(
                 }
                 logger?.info(
                     "YTM premium solve [${profile.clientName}]: solved=${solvedByIndex.size}/${rawAudio.size} " +
-                        "topItag=${top?.itag} topKbps=${(top?.bitrate ?: 0) / 1000} probe=$probeStatus",
+                        "nLocal=${cipher?.nSolver != null} topItag=${top?.itag} topKbps=${(top?.bitrate ?: 0) / 1000} probe=$probeStatus",
                 )
                 if (probeStatus == 206 || probeStatus == 200) {
                     updatePremiumStatus(true)
@@ -759,10 +759,10 @@ internal class InnerTubeClient(
      */
     suspend fun captionTracks(videoId: String): List<YtmCaptionTrack>? {
         for (base in YtmClients.PLAYER_CLIENTS) {
-            val (status, root) = runCatching { player(videoId, base) }.getOrNull() ?: continue
-            if (status !in 200..299) continue
+            val res = runCatching { player(videoId, base) }.getOrNull() ?: continue
+            if (res.first !in 200..299) continue
             return parseCaptionTracks(
-                root.obj("captions")?.obj("playerCaptionsTracklistRenderer")?.get("captionTracks"),
+                res.second.obj("captions")?.obj("playerCaptionsTracklistRenderer")?.get("captionTracks"),
             )
         }
         return null
@@ -906,13 +906,7 @@ internal class InnerTubeClient(
                 ?: throw EchoError.Custom("no_stream", "HLS stream unavailable for $videoId").asException()
             return YtmStreamUrl(hls.url, hls.userAgent)
         }
-        val exact = resolved.audioFormats.firstOrNull { audioStreamableId(it) == streamableId }
-        val targetTrackId = parseAudioTrackIdFromStreamableId(streamableId)
-        val rawItag = streamableId.removePrefix("itag_").substringBefore('_').toIntOrNull()
-        val fmt = exact
-            ?: targetTrackId?.let { tid -> resolved.audioFormats.firstOrNull { it.audioTrackId == tid } }
-            ?: rawItag?.let { itag -> resolved.audioFormats.firstOrNull { it.itag == itag } }
-            ?: resolved.audioFormats.firstOrNull()
+        val fmt = findAudioFormatByStreamableId(resolved.audioFormats, streamableId)
             ?: throw EchoError.Custom("no_stream", "Stream unavailable for $videoId").asException()
         return YtmStreamUrl(fmt.url, fmt.userAgent, fmt.contentLength)
     }

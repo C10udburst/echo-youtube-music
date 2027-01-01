@@ -65,9 +65,25 @@ internal fun formatStatsSeconds(seconds: Double): String {
     return "$whole.$frac"
 }
 
+private fun StringBuilder.appendBaseStatsParams(
+    base: String,
+    clientName: String,
+    clientVersion: String?,
+    cpn: String,
+) {
+    append(base)
+    append(if (base.contains('?')) '&' else '?')
+    append("c=").append(clientName.encodeURLQueryComponent())
+    if (!clientVersion.isNullOrBlank()) {
+        append("&cver=").append(clientVersion.encodeURLQueryComponent())
+    }
+    append("&cpn=").append(cpn.encodeURLQueryComponent())
+    append("&ver=2")
+}
+
 /**
  * Build the playback ping URL: chain `c=<client>&cpn=<cpn>&ver=2` (plus optional `cver`, `cmt`,
- * `rt`) onto the baseUrl YouTube issued. Pure — unit-tested. Null when the base URL is missing.
+ * `rt`) onto the baseUrl YouTube issued. Null when the base URL is missing.
  */
 internal fun buildPlaybackPingUrl(
     baseUrl: String?,
@@ -80,16 +96,8 @@ internal fun buildPlaybackPingUrl(
 ): String? {
     val raw = baseUrl?.takeIf { it.isNotBlank() } ?: return null
     val base = if (useMusicHost) rewriteToMusicStatsHost(raw) else raw
-    val sep = if (base.contains('?')) '&' else '?'
     return buildString {
-        append(base)
-        append(sep)
-        append("c=").append(clientName.encodeURLQueryComponent())
-        if (!clientVersion.isNullOrBlank()) {
-            append("&cver=").append(clientVersion.encodeURLQueryComponent())
-        }
-        append("&cpn=").append(cpn.encodeURLQueryComponent())
-        append("&ver=2")
+        appendBaseStatsParams(base, clientName, clientVersion, cpn)
         if (cmtSec != null) append("&cmt=").append(formatStatsSeconds(cmtSec))
         if (rtSec != null) append("&rt=").append(formatStatsSeconds(rtSec))
     }
@@ -114,16 +122,10 @@ internal fun buildWatchtimePingUrl(
 ): String? {
     val raw = baseUrl?.takeIf { it.isNotBlank() } ?: return null
     val base = rewriteToMusicStatsHost(raw)
-    val sep = if (base.contains('?')) '&' else '?'
     val safeStart = startSec.coerceAtLeast(0.0)
     val safeEnd = endSec.coerceAtLeast(safeStart)
     return buildString {
-        append(base)
-        append(sep)
-        append("c=").append(clientName.encodeURLQueryComponent())
-        append("&cver=").append(clientVersion.encodeURLQueryComponent())
-        append("&cpn=").append(cpn.encodeURLQueryComponent())
-        append("&ver=2")
+        appendBaseStatsParams(base, clientName, clientVersion, cpn)
         append("&cmt=").append(formatStatsSeconds(currentSec))
         append("&st=").append(formatStatsSeconds(safeStart))
         append("&et=").append(formatStatsSeconds(safeEnd))

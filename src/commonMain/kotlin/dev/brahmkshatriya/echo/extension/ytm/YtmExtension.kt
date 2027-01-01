@@ -80,31 +80,21 @@ val ytmExtension = extension {
     )
 
     onStart {
-        api.gl = regionSetting.value.takeUnless { it.equals(REGION_AUTO, ignoreCase = true) }
-        api.hl = languageSetting.value
-        val savedCookie = try {
-            accounts.getSecret("ytm_cookie")
+        suspend fun readSecretOrNull(key: String): String? = try {
+            accounts.getSecret(key)?.takeIf { it.isNotBlank() }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             null
         }
-        if (!savedCookie.isNullOrBlank()) {
+
+        api.gl = regionSetting.value.takeUnless { it.equals(REGION_AUTO, ignoreCase = true) }
+        api.hl = languageSetting.value
+        val savedCookie = readSecretOrNull("ytm_cookie")
+        if (savedCookie != null) {
             api.cookie = savedCookie
-            try {
-                accounts.getSecret("ytm_delegated_session_id")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }?.takeIf { it.isNotBlank() }?.let { api.delegatedSessionId = it }
-            try {
-                accounts.getSecret("ytm_auth_user")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }?.takeIf { it.isNotBlank() }?.let { api.authUser = it }
+            readSecretOrNull("ytm_delegated_session_id")?.let { api.delegatedSessionId = it }
+            readSecretOrNull("ytm_auth_user")?.let { api.authUser = it }
         }
         // Reuse visitorData across sessions; persist it whenever a response mints a new one.
         val savedVisitor = runCatching {

@@ -39,6 +39,26 @@ internal fun EchoScope.ytmAuth(deps: YtmDeps) {
         )
     }
 
+    suspend fun completeCookieAuth(cookieHeader: String, missingSapisidMessage: String): AuthResult {
+        api.cookie = cookieHeader
+        if (!api.isAuthenticated) {
+            api.cookie = null
+            throw EchoError.LoginRequired.asException(missingSapisidMessage)
+        }
+        // Bootstrap ytcfg immediately with the new cookie to pick up Brand Account
+        // DELEGATED_SESSION_ID (X-Goog-PageId), SESSION_INDEX (X-Goog-AuthUser), and
+        // IS_SUBSCRIBER (YouTube Premium tier). Suppress observer notification so an
+        // existing active account is never mutated while adding a new account.
+        api.bootstrapWebConfig(force = true, notifyPremium = false)
+        val account = resolveLoggedInAccount()
+        val authSecrets = buildMap {
+            put("ytm_cookie", cookieHeader)
+            api.delegatedSessionId?.let { put("ytm_delegated_session_id", it) }
+            if (api.authUser != "0") put("ytm_auth_user", api.authUser)
+        }
+        return AuthResult(account, secrets = authSecrets)
+    }
+
     auth {
         onAccountChanged { account, secrets ->
             deps.pendingHomeRoot = null
@@ -102,25 +122,10 @@ internal fun EchoScope.ytmAuth(deps: YtmDeps) {
                 if (cookieHeader.isBlank()) {
                     throw EchoError.LoginRequired.asException("No YouTube Music cookies captured")
                 }
-                api.cookie = cookieHeader
-                if (!api.isAuthenticated) {
-                    api.cookie = null
-                    throw EchoError.LoginRequired.asException(
-                        "Missing SAPISID cookie; finish signing in to music.youtube.com",
-                    )
-                }
-                // Bootstrap ytcfg immediately with the new cookie to pick up Brand Account
-                // DELEGATED_SESSION_ID (X-Goog-PageId), SESSION_INDEX (X-Goog-AuthUser), and
-                // IS_SUBSCRIBER (YouTube Premium tier). Suppress observer notification so an
-                // existing active account is never mutated while adding a new account.
-                api.bootstrapWebConfig(force = true, notifyPremium = false)
-                val account = resolveLoggedInAccount()
-                val authSecrets = buildMap {
-                    put("ytm_cookie", cookieHeader)
-                    api.delegatedSessionId?.let { put("ytm_delegated_session_id", it) }
-                    if (api.authUser != "0") put("ytm_auth_user", api.authUser)
-                }
-                AuthResult(account, secrets = authSecrets)
+                completeCookieAuth(
+                    cookieHeader = cookieHeader,
+                    missingSapisidMessage = "Missing SAPISID cookie; finish signing in to music.youtube.com",
+                )
             }
         }
 
@@ -139,21 +144,10 @@ internal fun EchoScope.ytmAuth(deps: YtmDeps) {
                 if (raw.isBlank()) {
                     throw EchoError.LoginRequired.asException("Cookie header cannot be empty")
                 }
-                api.cookie = raw
-                if (!api.isAuthenticated) {
-                    api.cookie = null
-                    throw EchoError.LoginRequired.asException(
-                        "Cookie header must include SAPISID (or __Secure-3PAPISID)",
-                    )
-                }
-                api.bootstrapWebConfig(force = true, notifyPremium = false)
-                val account = resolveLoggedInAccount()
-                val authSecrets = buildMap {
-                    put("ytm_cookie", raw)
-                    api.delegatedSessionId?.let { put("ytm_delegated_session_id", it) }
-                    if (api.authUser != "0") put("ytm_auth_user", api.authUser)
-                }
-                AuthResult(account, secrets = authSecrets)
+                completeCookieAuth(
+                    cookieHeader = raw,
+                    missingSapisidMessage = "Cookie header must include SAPISID (or __Secure-3PAPISID)",
+                )
             }
         }
     }

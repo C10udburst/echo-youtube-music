@@ -84,7 +84,10 @@ internal data class YtmResolvedMedia(
      * stream client so listening history & watchtime pings always target `music.youtube.com`.
      */
     val trackingRoot: JsonObject? = null,
-)
+) {
+    val hasPlayableStreams: Boolean
+        get() = audioFormats.isNotEmpty() || videoFormats.isNotEmpty() || hlsFormats.isNotEmpty()
+}
 
 // Safe JsonElement navigation helpers
 internal fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject

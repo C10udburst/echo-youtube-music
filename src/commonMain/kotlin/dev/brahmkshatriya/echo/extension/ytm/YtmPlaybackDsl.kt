@@ -4,6 +4,7 @@ import dev.brahmkshatriya.echo.dsl.EchoScope
 import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.EchoException
 import dev.brahmkshatriya.echo.models.Lyrics
+import dev.brahmkshatriya.echo.models.Track
 import dev.brahmkshatriya.echo.models.toFeedPage
 import kotlinx.coroutines.CancellationException
 
@@ -67,6 +68,19 @@ internal fun EchoScope.ytmTracker(deps: YtmDeps) {
         }
     }
 
+    fun ensureHistorySession(track: Track, durationMs: Long?, initialMediaSec: Double): YtmHistorySession? {
+        activeSession?.takeIf { it.trackId == track.id }?.let { return it }
+        if (track.extras[YtmHistoryExtras.PLAYBACK_URL].isNullOrBlank()) return null
+        val durSec = (durationMs ?: track.durationMs)?.let { it / 1000.0 }
+        return YtmHistorySession(
+            trackId = track.id,
+            trackExtras = track.extras,
+            durationSec = durSec,
+            startedAtWallMs = nowEpochMs(),
+            initialMediaSec = initialMediaSec,
+        ).also { activeSession = it }
+    }
+
     tracker {
         onTrackChanged { details ->
             val previous = activeSession
@@ -77,17 +91,8 @@ internal fun EchoScope.ytmTracker(deps: YtmDeps) {
             if (details == null || !canReportListeningHistory(deps.sendListeningHistory(), api.isAuthenticated)) {
                 return@onTrackChanged
             }
-            if (details.track.extras[YtmHistoryExtras.PLAYBACK_URL].isNullOrBlank()) return@onTrackChanged
             val startSec = (details.positionMs.coerceAtLeast(0L)) / 1000.0
-            val durSec = (details.durationMs ?: details.track.durationMs)?.let { it / 1000.0 }
-            val session = YtmHistorySession(
-                trackId = details.track.id,
-                trackExtras = details.track.extras,
-                durationSec = durSec,
-                startedAtWallMs = nowEpochMs(),
-                initialMediaSec = startSec,
-            )
-            activeSession = session
+            val session = ensureHistorySession(details.track, details.durationMs, startSec) ?: return@onTrackChanged
             ensurePlaybackPinged(session, startSec)
         }
         onPlayingChanged { details, isPlaying ->
@@ -118,19 +123,8 @@ internal fun EchoScope.ytmTracker(deps: YtmDeps) {
         onProgress(intervalMs = 15_000L) { details ->
             if (!canReportListeningHistory(deps.sendListeningHistory(), api.isAuthenticated)) return@onProgress
             val currentSec = (details.positionMs.coerceAtLeast(0L)) / 1000.0
-            var session = activeSession
-            if (session == null || session.trackId != details.track.id) {
-                if (details.track.extras[YtmHistoryExtras.PLAYBACK_URL].isNullOrBlank()) return@onProgress
-                val durSec = (details.durationMs ?: details.track.durationMs)?.let { it / 1000.0 }
-                session = YtmHistorySession(
-                    trackId = details.track.id,
-                    trackExtras = details.track.extras,
-                    durationSec = durSec,
-                    startedAtWallMs = nowEpochMs(),
-                    initialMediaSec = 0.0,
-                )
-                activeSession = session
-            }
+            val session = ensureHistorySession(details.track, details.durationMs, initialMediaSec = 0.0)
+                ?: return@onProgress
             session.lastMediaSec = currentSec
             flushWatchtime(session, currentSec, state = "playing")
         }
@@ -143,17 +137,8 @@ internal fun EchoScope.ytmTracker(deps: YtmDeps) {
                     return@handle
                 }
                 val currentSec = (details.positionMs.coerceAtLeast(0L)) / 1000.0
-                val session = activeSession?.takeIf { it.trackId == details.track.id } ?: run {
-                    if (details.track.extras[YtmHistoryExtras.PLAYBACK_URL].isNullOrBlank()) return@handle
-                    val durSec = (details.durationMs ?: details.track.durationMs)?.let { it / 1000.0 }
-                    YtmHistorySession(
-                        trackId = details.track.id,
-                        trackExtras = details.track.extras,
-                        durationSec = durSec,
-                        startedAtWallMs = nowEpochMs(),
-                        initialMediaSec = 0.0,
-                    ).also { activeSession = it }
-                }
+                val session = ensureHistorySession(details.track, details.durationMs, initialMediaSec = 0.0)
+                    ?: return@handle
                 ensurePlaybackPinged(session, currentSec)
                 flushWatchtime(session, currentSec, state = "playing")
             }

@@ -66,6 +66,3 @@ internal fun parseDurationMs(text: String?): Long? {
     for (p in parts) seconds = seconds * 60L + p
     return seconds * 1000L
 }
-
-// Timestamped tracklist lines from DJ mix / podcast descriptions, e.g.
-// "00:04:23 | 2. Love Of Yesterday - Paul Lock" or "1:02:05 - Title".

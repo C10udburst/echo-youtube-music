@@ -15,50 +15,40 @@ import kotlin.math.round
 internal const val HLS_MANIFEST_MIME = "application/x-mpegURL"
 
 
+private inline fun forEachStreamingFormat(
+    playerRoot: JsonObject,
+    action: (JsonObject) -> Unit,
+) {
+    val streaming = playerRoot.obj("streamingData") ?: return
+    for (key in listOf("adaptiveFormats", "formats")) {
+        streaming.arr(key)?.forEach { el ->
+            el.asObj()?.let(action)
+        }
+    }
+}
+
+private fun countUnplainFormats(playerRoot: JsonObject, wantCiphered: Boolean): Int {
+    var count = 0
+    forEachStreamingFormat(playerRoot) { f ->
+        val hasUrl = !f.str("url").isNullOrBlank()
+        val isCiphered = !f.str("signatureCipher").isNullOrBlank() ||
+            !f.str("cipher").isNullOrBlank()
+        if (!hasUrl && isCiphered == wantCiphered) count++
+    }
+    return count
+}
+
 /**
  * Formats YouTube served SABR-only: no plain `url` and no `signatureCipher`/`cipher` —
  * just metadata plus `initRange`/`indexRange`, with the payload behind
- * `streamingData.serverAbrStreamingUrl`. The IOS client answers with exactly this shape
- * (verified live 2026-12-28); the extension cannot open SABR streams, so they are counted
- * to tell "SABR-only" apart from "no formats at all" in the resolve failure message.
+ * `streamingData.serverAbrStreamingUrl`.
  */
-internal fun countSabrOnlyFormats(playerRoot: JsonObject): Int {
-    val streaming = playerRoot.obj("streamingData") ?: return 0
-    var count = 0
-    for (key in listOf("adaptiveFormats", "formats")) {
-        streaming.arr(key)?.forEach { el ->
-            val f = el.asObj() ?: return@forEach
-            val hasUrl = !f.str("url").isNullOrBlank()
-            val isCiphered = !f.str("signatureCipher").isNullOrBlank() ||
-                !f.str("cipher").isNullOrBlank()
-            if (!hasUrl && !isCiphered) count++
-        }
-    }
-    return count
-}
+internal fun countSabrOnlyFormats(playerRoot: JsonObject): Int =
+    countUnplainFormats(playerRoot, wantCiphered = false)
 
-
-/** Formats YouTube served ciphered (signatureCipher/cipher, no plain url) — reported explicitly. */
-internal fun countCipheredFormats(playerRoot: JsonObject): Int {
-    val streaming = playerRoot.obj("streamingData") ?: return 0
-    var count = 0
-    for (key in listOf("adaptiveFormats", "formats")) {
-        streaming.arr(key)?.forEach { el ->
-            val f = el.asObj() ?: return@forEach
-            val hasUrl = !f.str("url").isNullOrBlank()
-            val isCiphered = !f.str("signatureCipher").isNullOrBlank() ||
-                !f.str("cipher").isNullOrBlank()
-            if (!hasUrl && isCiphered) count++
-        }
-    }
-    return count
-}
-
-/**
- * Stream URL lifetime in ms, from `streamingData.expiresInSeconds`. YouTube sends it as
- * a string on some clients ("21540"), a number on others.
- */
-
+/** Formats YouTube served ciphered (`signatureCipher`/`cipher`, no plain `url`). */
+internal fun countCipheredFormats(playerRoot: JsonObject): Int =
+    countUnplainFormats(playerRoot, wantCiphered = true)
 
 /**
  * Stream URL lifetime in ms, from `streamingData.expiresInSeconds`. YouTube sends it as
@@ -70,13 +60,15 @@ internal fun parseStreamExpiryMs(playerRoot: JsonObject): Long? {
     return if (seconds > 0) seconds * 1000L else null
 }
 
-
 internal val HIGH_QUALITY_AUDIO_ITAGS: Set<Int> = setOf(141, 774, 256, 258, 327, 328)
 
+private fun isHighQualityAudioMeta(audioQuality: String?, itag: Int, bitrate: Int): Boolean =
+    audioQuality == "AUDIO_QUALITY_HIGH" ||
+        itag in HIGH_QUALITY_AUDIO_ITAGS ||
+        bitrate >= 200_000
+
 internal fun isHighQualityAudio(fmt: YtmAudioFormat): Boolean =
-    fmt.audioQuality == "AUDIO_QUALITY_HIGH" ||
-        fmt.itag in HIGH_QUALITY_AUDIO_ITAGS ||
-        fmt.bitrate >= 200_000
+    isHighQualityAudioMeta(fmt.audioQuality, fmt.itag, fmt.bitrate)
 
 internal fun hasHighQualityAudio(formats: List<YtmAudioFormat>): Boolean =
     formats.any(::isHighQualityAudio)
@@ -86,35 +78,24 @@ internal fun hasHighQualityAudio(formats: List<YtmAudioFormat>): Boolean =
  * audio format that has a plain `url` or `signatureCipher`/`cipher` (not SABR-only).
  */
 internal fun hasHighQualityRawAudio(playerRoot: JsonObject): Boolean {
-    val streaming = playerRoot.obj("streamingData") ?: return false
-    for (key in listOf("adaptiveFormats", "formats")) {
-        val arr = streaming.arr(key) ?: continue
-        for (el in arr) {
-            val f = el.asObj() ?: continue
-            val mime = f.str("mimeType") ?: continue
-            if (!mime.startsWith("audio/")) continue
-            if (extractCipherInput(f) == null) continue
-            val itag = f.int("itag") ?: 0
-            val bitrate = f.int("averageBitrate") ?: f.int("bitrate") ?: 0
-            val quality = f.str("audioQuality")
-            if (quality == "AUDIO_QUALITY_HIGH" || itag in HIGH_QUALITY_AUDIO_ITAGS || bitrate >= 200_000) {
-                return true
-            }
+    var found = false
+    forEachStreamingFormat(playerRoot) { f ->
+        if (found) return@forEachStreamingFormat
+        if (f.str("mimeType")?.startsWith("audio/") != true) return@forEachStreamingFormat
+        if (extractCipherInput(f) == null) return@forEachStreamingFormat
+        val itag = f.int("itag") ?: 0
+        val bitrate = f.int("averageBitrate") ?: f.int("bitrate") ?: 0
+        if (isHighQualityAudioMeta(f.str("audioQuality"), itag, bitrate)) {
+            found = true
         }
     }
-    return false
+    return found
 }
 
 /** Collects all raw audio format objects from `streamingData.adaptiveFormats` + `formats`. */
-internal fun collectRawAudioFormatObjects(playerRoot: JsonObject): List<JsonObject> {
-    val streaming = playerRoot.obj("streamingData") ?: return emptyList()
-    return buildList {
-        for (key in listOf("adaptiveFormats", "formats")) {
-            streaming.arr(key)?.forEach { el ->
-                val f = el.asObj() ?: return@forEach
-                if (f.str("mimeType")?.startsWith("audio/") == true) add(f)
-            }
-        }
+internal fun collectRawAudioFormatObjects(playerRoot: JsonObject): List<JsonObject> = buildList {
+    forEachStreamingFormat(playerRoot) { f ->
+        if (f.str("mimeType")?.startsWith("audio/") == true) add(f)
     }
 }
 
@@ -139,6 +120,19 @@ internal fun parseAudioTrackIdFromStreamableId(streamableId: String): String? {
     return if (sep > 0 && sep + 1 < body.length) body.substring(sep + 1) else null
 }
 
+/** Matches a previously issued audio [Streamable.id] back to the closest format in [formats]. */
+internal fun findAudioFormatByStreamableId(
+    formats: List<YtmAudioFormat>,
+    streamableId: String,
+): YtmAudioFormat? {
+    val targetTrackId = parseAudioTrackIdFromStreamableId(streamableId)
+    val targetItag = streamableId.removePrefix("itag_").substringBefore('_').toIntOrNull()
+    return formats.firstOrNull { audioStreamableId(it) == streamableId }
+        ?: targetTrackId?.let { tid -> formats.firstOrNull { it.audioTrackId == tid } }
+        ?: targetItag?.let { itag -> formats.firstOrNull { it.itag == itag } }
+        ?: formats.firstOrNull()
+}
+
 private fun parseTrackLangCode(audioTrackId: String?): String? =
     audioTrackId?.substringBefore('.')?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
 
@@ -156,8 +150,7 @@ internal fun isOriginalAudioTrack(fmt: YtmAudioFormat): Boolean =
 internal fun matchesLanguageCode(trackLang: String?, preferredLanguage: String?): Boolean {
     val a = trackLang?.trim()?.lowercase()?.replace('_', '-')?.takeIf { it.isNotBlank() } ?: return false
     val b = preferredLanguage?.trim()?.lowercase()?.replace('_', '-')?.takeIf { it.isNotBlank() } ?: return false
-    if (a == b) return true
-    return a.substringBefore('-') == b.substringBefore('-')
+    return a == b || a.substringBefore('-') == b.substringBefore('-')
 }
 
 internal fun resolveAudioTrackDisplayName(fmt: YtmAudioFormat): String? {
@@ -192,7 +185,7 @@ internal fun selectPreferredAudioTrackId(
     if (byTrack.isEmpty()) return null
     val prefNorm = preferredLanguage?.trim()?.lowercase()?.replace('_', '-')
     return byTrack.entries.minWithOrNull(
-        compareBy<Map.Entry<String, YtmAudioFormat>>(
+        compareBy(
             { if (isDescriptiveAudioTrack(it.value)) 1 else 0 },
             { if (matchesLanguageCode(parseTrackLangCode(it.key), prefNorm)) 0 else 1 },
             {
@@ -294,20 +287,6 @@ internal fun extractHlsFormats(playerRoot: JsonObject, userAgent: String): List<
 // (TYPE=AUDIO, DEFAULT=YES), so capture either form.
 internal val hlsMediaAttrRegex = Regex("""([A-Z0-9-]+)=(?:"([^"]*)"|([^",\s]+))""")
 
-/**
- * The best audio-only rendition from an HLS master manifest's `#EXT-X-MEDIA:TYPE=AUDIO`
- * entries. Prefers AAC-LC (group/itag 234) over HE-AAC (233) — the former needs no SBR —
- * then any audio group. Returns null when the master carries no audio rendition, so the
- * caller keeps the muxed master instead.
- */
-
-
-/**
- * The best audio-only rendition from an HLS master manifest's `#EXT-X-MEDIA:TYPE=AUDIO`
- * entries. Prefers AAC-LC (group/itag 234) over HE-AAC (233) — the former needs no SBR —
- * then any audio group. Returns null when the master carries no audio rendition, so the
- * caller keeps the muxed master instead.
- */
 private data class HlsAudioEntry(
     val groupId: Int,
     val uri: String,
@@ -319,6 +298,11 @@ private data class HlsAudioEntry(
 
 private val HLS_GROUP_PRIORITY = listOf(141, 235, 328, 327, 234, 233)
 
+/**
+ * The best audio-only rendition from an HLS master manifest's `#EXT-X-MEDIA:TYPE=AUDIO`
+ * entries. Prefers the requested language and higher-quality audio groups (141/235/234) over
+ * HE-AAC (233), returning null when the master carries no audio rendition.
+ */
 internal fun extractHlsAudioRendition(
     masterText: String,
     userAgent: String,
@@ -350,7 +334,7 @@ internal fun extractHlsAudioRendition(
     if (renditions.isEmpty()) return null
     val distinctLangs = renditions.mapNotNull { it.language?.lowercase() }.toSet()
     val best = renditions.minWithOrNull(
-        compareBy<HlsAudioEntry>(
+        compareBy(
             { if (it.isDescriptive) 1 else 0 },
             { if (matchesLanguageCode(it.language, preferredLanguage)) 0 else 1 },
             { if (it.isDefault) 0 else 1 },
@@ -371,10 +355,7 @@ internal fun extractHlsAudioRendition(
     )
 }
 
-/** Stable streamable id for an HLS format, so  re-resolve can find it again. */
-
-
-/** Stable streamable id for an HLS format, so  re-resolve can find it again. */
+/** Stable streamable id for an HLS format, so re-resolve can find it again. */
 internal fun hlsStreamableId(fmt: YtmHlsFormat): String = when {
     fmt.isAudioOnly && fmt.itag != null -> "hls_audio_${fmt.itag}"
     fmt.isAudioOnly -> "hls_audio"
@@ -382,17 +363,11 @@ internal fun hlsStreamableId(fmt: YtmHlsFormat): String = when {
 }
 
 /** Extract the codecs parameter (e.g. `opus`, `mp4a.40.2`) from a raw mimeType. */
-
-
-/** Extract the codecs parameter (e.g. `opus`, `mp4a.40.2`) from a raw mimeType. */
 internal fun codecFromMime(mime: String?): String? {
     if (mime.isNullOrBlank()) return null
     val match = Regex("""codecs="?([^";,\s]+)""").find(mime) ?: return null
     return match.groupValues[1].lowercase()
 }
-
-/** Human-readable codec name for user-facing streamable labels. */
-
 
 /** Human-readable codec name for user-facing streamable labels. */
 internal fun codecLabel(mime: String?): String? = when (val codecs = codecFromMime(mime)) {
@@ -461,16 +436,8 @@ internal fun extractVideoFormats(
 }
 
 /**
- * Listening-history ping data from a player response (limusic `playback_ping` /
- * SimpMusic `initPlayback`): `playbackTracking.videostatsPlaybackUrl.baseUrl` plus the
- * response's `cpn`. Both are required for the ping; either missing means no reporting.
- */
-
-
-/**
- * Listening-history ping data from a player response (limusic `playback_ping` /
- * SimpMusic `initPlayback`): `playbackTracking.videostatsPlaybackUrl.baseUrl` plus the
- * response's `cpn`. Both are required for the ping; either missing means no reporting.
+ * Listening-history ping data from a player response:
+ * `playbackTracking.videostatsPlaybackUrl.baseUrl` plus the response's `cpn`.
  */
 internal fun extractPlaybackTracking(playerRoot: JsonObject): Pair<String?, String?> {
     val tracking = playerRoot.obj("playbackTracking")
@@ -552,7 +519,7 @@ internal fun extractTrackFromPlayer(
             .values
             .map { it.first() }
             .sortedWith(
-                compareBy<YtmAudioFormat>(
+                compareBy(
                     { if (isOriginalAudioTrack(it)) 0 else 1 },
                     { if (isDescriptiveAudioTrack(it)) 1 else 0 },
                     { (resolveAudioTrackDisplayName(it) ?: it.audioTrackId.orEmpty()).lowercase() },
@@ -562,7 +529,7 @@ internal fun extractTrackFromPlayer(
         val prefTopBps = preferredList.firstOrNull()?.bitrate ?: 0
         val maxSameTierOther = otherBest
             .map { it.bitrate }
-            .filter { prefTopBps > 0 && it >= prefTopBps && it <= (prefTopBps * 1.15).toInt() }
+            .filter { prefTopBps > 0 && it in prefTopBps..(prefTopBps * 1.15).toInt() }
             .maxOrNull() ?: 0
         sameTierPreferredBitrateFloor = if (maxSameTierOther >= prefTopBps && maxSameTierOther > 0) {
             maxSameTierOther + 1
@@ -716,7 +683,7 @@ internal fun extractTrackFromPlayer(
         durationMs = durationMs,
         cover = thumb,
         streamables = audioStreamables + hlsStreamables,
-        actions = if (fallback.actions.isEmpty()) defaultTrackActions else fallback.actions,
+        actions = fallback.actions.ifEmpty { defaultTrackActions },
         extras = fallback.extras + historyExtras,
     )
 }

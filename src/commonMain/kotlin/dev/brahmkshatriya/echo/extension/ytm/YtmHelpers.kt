@@ -3,6 +3,8 @@ package dev.brahmkshatriya.echo.extension.ytm
 import dev.brahmkshatriya.echo.dsl.EchoAccounts
 import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.models.Account
+import dev.brahmkshatriya.echo.models.Album
+import dev.brahmkshatriya.echo.models.Artist
 import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.asException
 import dev.brahmkshatriya.echo.models.toImageSource
@@ -227,63 +229,61 @@ internal suspend fun resolveMediaFormatsCached(
         }
     }
     val resolved = api.resolveMediaFormats(videoId)
-    if (
-        resolved.audioFormats.isNotEmpty() ||
-        resolved.videoFormats.isNotEmpty() ||
-        resolved.hlsFormats.isNotEmpty()
-    ) {
-        val envelope = buildJsonObject {
-            put("userAgent", (api.lastPlayerProfile ?: YtmClients.VISIONOS).userAgent)
-            put("clientName", resolved.clientName)
-            put("playerRoot", resolved.playerRoot)
-            put("resolvedAtMs", resolved.resolvedAtMs)
-            put("expiresAtMs", resolved.expiresAtMs)
-            put("cipheredFormatCount", resolved.cipheredFormatCount)
-            resolved.cpn?.let { put("cpn", it) }
-            resolved.trackingRoot?.let { put("trackingRoot", it) }
-            // Deciphered signatureCipher URLs are not plain in playerRoot, so cache audioFormats explicitly.
-            put("audioFormats", buildJsonArray {
-                resolved.audioFormats.forEach { fmt ->
-                    add(
-                        buildJsonObject {
-                            put("itag", fmt.itag)
-                            put("url", fmt.url)
-                            put("mimeType", fmt.mimeType)
-                            put("bitrate", fmt.bitrate)
-                            fmt.sampleRate?.let { put("sampleRate", it) }
-                            fmt.contentLength?.let { put("contentLength", it) }
-                            put("userAgent", fmt.userAgent)
-                            put("rawMimeType", fmt.rawMimeType)
-                            fmt.loudnessDb?.let { put("loudnessDb", it) }
-                            fmt.audioQuality?.let { put("audioQuality", it) }
-                            fmt.audioTrackId?.let { put("audioTrackId", it) }
-                            fmt.audioTrackName?.let { put("audioTrackName", it) }
-                            if (fmt.audioTrackIsDefault) put("audioTrackIsDefault", true)
-                            if (fmt.isDrc) put("isDrc", true)
-                        },
-                    )
-                }
-            })
-            // HLS rendition URLs are not derivable from playerRoot alone, so they ride the envelope.
-            put("hlsFormats", buildJsonArray {
-                resolved.hlsFormats.forEach { fmt ->
-                    add(
-                        buildJsonObject {
-                            put("url", fmt.url)
-                            put("mimeType", fmt.mimeType)
-                            put("userAgent", fmt.userAgent)
-                            fmt.itag?.let { put("itag", it) }
-                            put("isAudioOnly", fmt.isAudioOnly)
-                            put("bitrate", fmt.bitrate)
-                            fmt.audioTrackName?.let { put("audioTrackName", it) }
-                        },
-                    )
-                }
-            })
-        }
+    if (resolved.hasPlayableStreams) {
+        val envelope = buildPlayerCacheEnvelope(
+            resolved = resolved,
+            userAgent = (api.lastPlayerProfile ?: YtmClients.VISIONOS).userAgent,
+        )
         cache.put(key, json.encodeToString(JsonObject.serializer(), envelope))
     }
     return resolved
+}
+
+private fun buildPlayerCacheEnvelope(resolved: YtmResolvedMedia, userAgent: String): JsonObject =
+    buildJsonObject {
+        put("userAgent", userAgent)
+        put("clientName", resolved.clientName)
+        put("playerRoot", resolved.playerRoot)
+        put("resolvedAtMs", resolved.resolvedAtMs)
+        put("expiresAtMs", resolved.expiresAtMs)
+        put("cipheredFormatCount", resolved.cipheredFormatCount)
+        resolved.cpn?.let { put("cpn", it) }
+        resolved.trackingRoot?.let { put("trackingRoot", it) }
+        // Deciphered signatureCipher URLs are not plain in playerRoot, so cache audioFormats explicitly.
+        put("audioFormats", buildJsonArray {
+            resolved.audioFormats.forEach { fmt -> add(encodeCachedAudioFormat(fmt)) }
+        })
+        // HLS rendition URLs are not derivable from playerRoot alone, so they ride the envelope.
+        put("hlsFormats", buildJsonArray {
+            resolved.hlsFormats.forEach { fmt -> add(encodeCachedHlsFormat(fmt)) }
+        })
+    }
+
+private fun encodeCachedAudioFormat(fmt: YtmAudioFormat): JsonObject = buildJsonObject {
+    put("itag", fmt.itag)
+    put("url", fmt.url)
+    put("mimeType", fmt.mimeType)
+    put("bitrate", fmt.bitrate)
+    fmt.sampleRate?.let { put("sampleRate", it) }
+    fmt.contentLength?.let { put("contentLength", it) }
+    put("userAgent", fmt.userAgent)
+    put("rawMimeType", fmt.rawMimeType)
+    fmt.loudnessDb?.let { put("loudnessDb", it) }
+    fmt.audioQuality?.let { put("audioQuality", it) }
+    fmt.audioTrackId?.let { put("audioTrackId", it) }
+    fmt.audioTrackName?.let { put("audioTrackName", it) }
+    if (fmt.audioTrackIsDefault) put("audioTrackIsDefault", true)
+    if (fmt.isDrc) put("isDrc", true)
+}
+
+private fun encodeCachedHlsFormat(fmt: YtmHlsFormat): JsonObject = buildJsonObject {
+    put("url", fmt.url)
+    put("mimeType", fmt.mimeType)
+    put("userAgent", fmt.userAgent)
+    fmt.itag?.let { put("itag", it) }
+    put("isAudioOnly", fmt.isAudioOnly)
+    put("bitrate", fmt.bitrate)
+    fmt.audioTrackName?.let { put("audioTrackName", it) }
 }
 
 private fun parseCachedAudioFormats(root: JsonObject, fallbackUserAgent: String): List<YtmAudioFormat> =
@@ -367,7 +367,7 @@ internal suspend fun fetchWatchNextCached(
  */
 internal suspend fun albumRadioSeed(
     api: InnerTubeClient,
-    album: dev.brahmkshatriya.echo.models.Album,
+    album: Album,
     cache: YtmResponseCache? = null,
     cacheJson: Json? = null,
 ): Pair<String, String?> {
@@ -399,7 +399,7 @@ internal suspend fun albumRadioSeed(
  */
 internal suspend fun artistRadioSeed(
     api: InnerTubeClient,
-    artist: dev.brahmkshatriya.echo.models.Artist,
+    artist: Artist,
     cache: YtmResponseCache? = null,
     cacheJson: Json? = null,
 ): YtmRadioSeed {
@@ -440,24 +440,20 @@ internal const val TTL_ARTIST_COVER_MS = 7 * 24 * 60 * 60 * 1000L
 internal suspend fun hydrateArtistCovers(
     api: InnerTubeClient,
     cache: YtmResponseCache,
-    artists: List<dev.brahmkshatriya.echo.models.Artist>,
-): List<dev.brahmkshatriya.echo.models.Artist> = hydrateArtistCovers(cache, artists) { artistId ->
+    artists: List<Artist>,
+): List<Artist> = hydrateArtistCovers(cache, artists) { artistId ->
     val root = api.browse(browseId = artistId)
-    val header = root.obj("header")?.obj("musicImmersiveHeaderRenderer")
-        ?: root.obj("header")?.obj("musicVisualHeaderRenderer")
-        ?: extractDetailHeader(root)
-    extractBestThumbnail(header)?.url
+    extractBestThumbnail(extractArtistHeaderObject(root))?.url
 }
 
 /**
- * Caching core of [hydrateArtistCovers] with the cover fetch injected, so the memoisation
- * policy is testable without network access.
+ * Caching core of [hydrateArtistCovers] with the cover fetch injected.
  */
 internal suspend fun hydrateArtistCovers(
     cache: YtmResponseCache,
-    artists: List<dev.brahmkshatriya.echo.models.Artist>,
+    artists: List<Artist>,
     fetchCover: suspend (String) -> String?,
-): List<dev.brahmkshatriya.echo.models.Artist> {
+): List<Artist> {
     if (artists.isEmpty() || artists.all { it.cover != null }) return artists
     // Sequential fetches: cap at the handful of avatars a header actually shows so
     // compilation albums with dozens of credits don't stall the detail screen.

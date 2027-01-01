@@ -4,7 +4,6 @@ import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.dsl.EchoWebView
 import dev.brahmkshatriya.echo.models.WebProfile
 import dev.brahmkshatriya.echo.models.WebViewTask
-import io.ktor.http.decodeURLQueryComponent
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
@@ -45,27 +44,7 @@ internal fun extractCipherInput(formatObj: JsonObject): YtmCipherInput? {
     val rawCipher = formatObj.str("signatureCipher")?.takeIf { it.isNotBlank() }
         ?: formatObj.str("cipher")?.takeIf { it.isNotBlank() }
         ?: return null
-    var rawUrl: String? = null
-    var rawSig = ""
-    var sigParam = "sig"
-    for (pair in rawCipher.split('&')) {
-        val eq = pair.indexOf('=')
-        if (eq <= 0) continue
-        val key = pair.substring(0, eq)
-        val rawVal = pair.substring(eq + 1)
-        val decoded = try {
-            rawVal.decodeURLQueryComponent()
-        } catch (_: Exception) {
-            urlDecode(rawVal) ?: rawVal
-        }
-        when (key) {
-            "url" -> rawUrl = decoded
-            "s" -> rawSig = decoded
-            "sp" -> if (decoded.isNotBlank()) sigParam = decoded
-        }
-    }
-    val baseUrl = rawUrl?.takeIf { it.isNotBlank() } ?: return null
-    return YtmCipherInput(url = baseUrl, sp = sigParam, s = rawSig)
+    return parseSignatureCipher(rawCipher)
 }
 
 /**
@@ -86,12 +65,12 @@ internal fun toSameOriginPlayerPath(jsUrl: String): String {
  */
 internal fun buildBaseJsSolverScript(jsPath: String, inputs: List<YtmCipherInput>): String {
     val inputsJson = buildJsonArray {
-        for (item in inputs) {
+        for ((url, sp, s) in inputs) {
             add(
                 buildJsonObject {
-                    put("u", item.url)
-                    put("sp", item.sp)
-                    put("s", item.s)
+                    put("u", url)
+                    put("sp", sp)
+                    put("s", s)
                 },
             )
         }
@@ -163,9 +142,10 @@ internal fun buildBaseJsSolverScript(jsPath: String, inputs: List<YtmCipherInput
 }
 
 /**
- * Solves `signatureCipher` + `n` challenge URLs via Echo's hidden WebView running YouTube's own
- * `base.js`, with an in-memory `n`-transform cache (per `jsUrl`) so repeat solves with the same
- * `n` parameter complete in 0 ms using pure Kotlin.
+ * Solves `signatureCipher` + `n` challenge URLs instantly in pure Kotlin using the compiled
+ * [YtmCompiledNSolver] + [decipherSignature] pipeline (with an in-memory `n`-transform cache per
+ * `jsUrl`), falling back to Echo's hidden WebView running YouTube's own `base.js` only if
+ * pure-Kotlin extraction ever fails on a future `base.js` revision.
  */
 internal class YtmJsSolver(
     private val webView: EchoWebView?,
@@ -204,8 +184,17 @@ internal class YtmJsSolver(
         cipher: YtmPlayerCipher?,
     ): String? {
         val origN = extractUrlNParam(input.url)
-        val transformedN = if (origN != null) nCache[origN] ?: return null else null
+        val transformedN = if (origN != null) {
+            nCache[origN] ?: cipher?.nSolver?.transform(origN)?.also { cacheN(origN, it) }
+                ?: return null
+        } else {
+            null
+        }
         var resolved = if (transformedN != null) replaceUrlNParam(input.url, transformedN) else input.url
+        if (!resolved.contains("alr=yes")) {
+            val sep = if ('?' in resolved) '&' else '?'
+            resolved = "$resolved${sep}alr=yes"
+        }
         if (input.s.isNotBlank()) {
             val steps = cipher?.steps?.takeIf { it.isNotEmpty() } ?: return null
             val sig = decipherSignature(input.s, steps)

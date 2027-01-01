@@ -3,9 +3,41 @@ package dev.brahmkshatriya.echo.extension.ytm
 import dev.brahmkshatriya.echo.dsl.EchoScope
 import dev.brahmkshatriya.echo.models.FeedItem
 import dev.brahmkshatriya.echo.models.FeedPage
+import dev.brahmkshatriya.echo.models.Playlist
 import dev.brahmkshatriya.echo.models.Tab
+import dev.brahmkshatriya.echo.models.Track
 import dev.brahmkshatriya.echo.models.toFeedPage
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+
+private suspend fun loadSecondaryRelatedShelves(
+    root: JsonObject,
+    cacheKey: String,
+    api: InnerTubeClient,
+    cache: YtmResponseCache,
+    cacheJson: Json,
+): FeedPage<FeedItem>? {
+    val shelves = parseSecondaryBrowseShelves(root)
+    val cont = extractSecondaryContinuation(root)
+    if (shelves.isNotEmpty()) {
+        return shelves.toFeedPage(nextCursor = cont)
+    }
+    if (cont.isNullOrBlank()) return null
+    val relPage = try {
+        val relRoot = cachedJsonObject(
+            cache, cacheJson, cacheKey, TTL_BROWSE_MS, api.isAuthenticated,
+        ) {
+            api.browse(continuation = cont)
+        }
+        parseRelatedBrowsePage(relRoot)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+    return relPage?.takeIf { it.items.isNotEmpty() }
+}
 
 internal fun EchoScope.ytmAlbums(deps: YtmDeps) {
     val api = deps.api
@@ -116,29 +148,13 @@ internal fun EchoScope.ytmAlbums(deps: YtmDeps) {
                         ) {
                             api.browse(browseId = a.id)
                         }
-                        val shelves = parseSecondaryBrowseShelves(albumRoot)
-                        val cont = extractSecondaryContinuation(albumRoot)
-                        if (shelves.isNotEmpty()) {
-                            return@page shelves.toFeedPage(nextCursor = cont)
-                        }
-                        if (!cont.isNullOrBlank()) {
-                            val relPage = try {
-                                val relRoot = cachedJsonObject(
-                                    cache, cacheJson, "album-related:${a.id}",
-                                    TTL_BROWSE_MS, api.isAuthenticated,
-                                ) {
-                                    api.browse(continuation = cont)
-                                }
-                                parseRelatedBrowsePage(relRoot)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                null
-                            }
-                            if (relPage != null && relPage.items.isNotEmpty()) {
-                                return@page relPage
-                            }
-                        }
+                        loadSecondaryRelatedShelves(
+                            root = albumRoot,
+                            cacheKey = "album-related:${a.id}",
+                            api = api,
+                            cache = cache,
+                            cacheJson = cacheJson,
+                        )?.let { return@page it }
                         loadRecommendedPage(null)
                     }
                 }
@@ -184,7 +200,7 @@ internal fun EchoScope.ytmPlaylists(deps: YtmDeps) {
     val cache = deps.cache
     val cacheJson = deps.cacheJson
 
-    suspend fun browsePlaylistSafe(rawId: String): kotlinx.serialization.json.JsonObject {
+    suspend fun browsePlaylistSafe(rawId: String): JsonObject {
         val browseId = normalizePlaylistBrowseId(rawId)
         return try {
             api.browse(browseId = browseId)
@@ -198,6 +214,31 @@ internal fun EchoScope.ytmPlaylists(deps: YtmDeps) {
                 throw e
             }
         }
+    }
+
+    suspend fun fetchCachedPlaylistRootOrNull(pl: Playlist): JsonObject? {
+        val browseId = normalizePlaylistBrowseId(pl.id)
+        return try {
+            cachedJsonObjectIf(
+                cache, cacheJson, "playlist:$browseId", TTL_BROWSE_MS, api.isAuthenticated,
+                { hasTrackListEnvelope(it) },
+            ) {
+                browsePlaylistSafe(pl.id)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun fetchWatchPlaylistTracks(pl: Playlist): FeedPage<Track> {
+        val nextRoot = api.next(
+            playlistId = pl.id.removePrefix("VL"),
+            params = pl.extras["radioParams"],
+        )
+        return parseWatchNextTracks(nextRoot)
+            .let { p -> p.copy(nextCursor = p.nextCursor?.let { "next:$it" }) }
     }
 
     playlists {
@@ -239,12 +280,7 @@ internal fun EchoScope.ytmPlaylists(deps: YtmDeps) {
                 return@tracks YtmPagination.fetchPlaylistPageAhead({ token -> api.browse(continuation = token) }, page)
             }
             if (pl.extras["isWatchPlaylist"] == "true" || isWatchOnlyPlaylistId(pl.id)) {
-                val nextRoot = api.next(
-                    playlistId = pl.id.removePrefix("VL"),
-                    params = pl.extras["radioParams"],
-                )
-                return@tracks parseWatchNextTracks(nextRoot)
-                    .let { p -> p.copy(nextCursor = p.nextCursor?.let { "next:$it" }) }
+                return@tracks fetchWatchPlaylistTracks(pl)
             }
             val browseId = normalizePlaylistBrowseId(pl.id)
             val root = cachedJsonObjectIf(
@@ -256,12 +292,7 @@ internal fun EchoScope.ytmPlaylists(deps: YtmDeps) {
             // Some personalized mixes / album playlists answer /browse with HTTP 200 and no
             // contents envelope; fall back cleanly to /youtubei/v1/next instead of throwing.
             if (!hasTrackListEnvelope(root)) {
-                val nextRoot = api.next(
-                    playlistId = pl.id.removePrefix("VL"),
-                    params = pl.extras["radioParams"],
-                )
-                return@tracks parseWatchNextTracks(nextRoot)
-                    .let { p -> p.copy(nextCursor = p.nextCursor?.let { "next:$it" }) }
+                return@tracks fetchWatchPlaylistTracks(pl)
             }
             val page = parseListTracks(root)
             // Jump several pages ahead in one call where the token shape allows it.
@@ -286,18 +317,7 @@ internal fun EchoScope.ytmPlaylists(deps: YtmDeps) {
                     }
                     val page = parseWatchNextTracks(root)
                     val ownedIds = if (nextCursor == null && !isWatchOnlyPlaylistId(pl.id)) {
-                        val ownedRoot = try {
-                            cachedJsonObjectIf(
-                                cache, cacheJson, "playlist:$browseId", TTL_BROWSE_MS, api.isAuthenticated,
-                                { hasTrackListEnvelope(it) },
-                            ) {
-                                browsePlaylistSafe(pl.id)
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            null
-                        }
+                        val ownedRoot = fetchCachedPlaylistRootOrNull(pl)
                         if (ownedRoot != null && hasTrackListEnvelope(ownedRoot)) {
                             parseListTracks(ownedRoot).items.map { it.id }.toSet()
                         } else {
@@ -327,42 +347,15 @@ internal fun EchoScope.ytmPlaylists(deps: YtmDeps) {
                 if (cursor != null) {
                     return@page parseRelatedBrowsePage(api.browse(continuation = cursor))
                 }
-                val plRoot = try {
-                    cachedJsonObjectIf(
-                        cache, cacheJson, "playlist:$browseId", TTL_BROWSE_MS, api.isAuthenticated,
-                        { hasTrackListEnvelope(it) },
-                    ) {
-                        browsePlaylistSafe(pl.id)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
+                val plRoot = fetchCachedPlaylistRootOrNull(pl)
                 if (plRoot != null && hasTrackListEnvelope(plRoot)) {
-                    val inlineShelves = parseSecondaryBrowseShelves(plRoot)
-                    val cont = extractSecondaryContinuation(plRoot)
-                    if (inlineShelves.isNotEmpty()) {
-                        return@page inlineShelves.toFeedPage(nextCursor = cont)
-                    }
-                    if (!cont.isNullOrBlank()) {
-                        val relPage = try {
-                            val relRoot = cachedJsonObject(
-                                cache, cacheJson, "playlist-related:$browseId",
-                                TTL_BROWSE_MS, api.isAuthenticated,
-                            ) {
-                                api.browse(continuation = cont)
-                            }
-                            parseRelatedBrowsePage(relRoot)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            null
-                        }
-                        if (relPage != null && relPage.items.isNotEmpty()) {
-                            return@page relPage
-                        }
-                    }
+                    loadSecondaryRelatedShelves(
+                        root = plRoot,
+                        cacheKey = "playlist-related:$browseId",
+                        api = api,
+                        cache = cache,
+                        cacheJson = cacheJson,
+                    )?.let { return@page it }
                 }
                 loadSuggestionsPage(null)
             }

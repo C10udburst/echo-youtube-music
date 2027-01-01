@@ -21,6 +21,12 @@ internal fun parseReplayGain(extras: Map<String, String>): ReplayGain? {
     return ReplayGain(trackGainDb = db)
 }
 
+private fun ytmStreamHeaders(userAgent: String): Map<String, String> = mapOf(
+    "User-Agent" to userAgent,
+    "Origin" to YtmClients.ORIGIN,
+    "Referer" to YtmClients.REFERER,
+)
+
 private suspend fun refreshStreamUrl(
     api: InnerTubeClient,
     logger: EchoLogger,
@@ -99,11 +105,7 @@ internal fun EchoScope.ytmTracks(deps: YtmDeps) {
             // underlying resolveMediaFormats falls back across clients and throws a mapped,
             // user-facing error (login/age/region/bot-check/ciphered) when every client fails.
             val resolved = resolveMediaFormatsCached(api, cache, cacheJson, partial.id, TTL_PLAYER_MS)
-            if (
-                resolved.audioFormats.isEmpty() &&
-                resolved.videoFormats.isEmpty() &&
-                resolved.hlsFormats.isEmpty()
-            ) {
+            if (!resolved.hasPlayableStreams) {
                 val reason = resolved.playerRoot.obj("playabilityStatus")?.str("reason")
                     ?: "No direct audio or video stream available"
                 throw EchoError.Custom("no_stream", reason).asException()
@@ -146,11 +148,7 @@ internal fun EchoScope.ytmTracks(deps: YtmDeps) {
                 val videoMime = streamable.extras["mime"] ?: streamable.mimeType
                 val mode = streamable.extras["mode"] ?: "muxed"
                 if (!videoUrl.isNullOrBlank()) {
-                    val videoHeaders = mapOf(
-                        "User-Agent" to videoUa,
-                        "Origin" to YtmClients.ORIGIN,
-                        "Referer" to YtmClients.REFERER,
-                    )
+                    val videoHeaders = ytmStreamHeaders(videoUa)
                     if (mode == "merged") {
                         val audioUrl = streamable.extras["audioUrl"]
                         val audioUa = streamable.extras["audioUa"] ?: videoUa
@@ -158,11 +156,7 @@ internal fun EchoScope.ytmTracks(deps: YtmDeps) {
                         if (!audioUrl.isNullOrBlank()) {
                             return@stream StreamMedia.Merged(
                                 audio = audioUrl.toStreamMedia(
-                                    headers = mapOf(
-                                        "User-Agent" to audioUa,
-                                        "Origin" to YtmClients.ORIGIN,
-                                        "Referer" to YtmClients.REFERER,
-                                    ),
+                                    headers = ytmStreamHeaders(audioUa),
                                     format = StreamMedia.Http.Format.Auto,
                                     mimeType = audioMime,
                                     replayGain = replayGain,
@@ -192,11 +186,7 @@ internal fun EchoScope.ytmTracks(deps: YtmDeps) {
                     ?: resolved.videoFormats.firstOrNull()
                     ?: throw EchoError.Custom("no_stream", "Video unavailable for ${track.id}").asException()
                 val vMedia = chosenVideo.url.toStreamMedia(
-                    headers = mapOf(
-                        "User-Agent" to chosenVideo.userAgent,
-                        "Origin" to YtmClients.ORIGIN,
-                        "Referer" to YtmClients.REFERER,
-                    ),
+                    headers = ytmStreamHeaders(chosenVideo.userAgent),
                     format = StreamMedia.Http.Format.Auto,
                     mimeType = chosenVideo.mimeType,
                     isVideo = true,
@@ -208,11 +198,7 @@ internal fun EchoScope.ytmTracks(deps: YtmDeps) {
                     ?: return@stream vMedia
                 return@stream StreamMedia.Merged(
                     audio = chosenAudio.url.toStreamMedia(
-                        headers = mapOf(
-                            "User-Agent" to chosenAudio.userAgent,
-                            "Origin" to YtmClients.ORIGIN,
-                            "Referer" to YtmClients.REFERER,
-                        ),
+                        headers = ytmStreamHeaders(chosenAudio.userAgent),
                         format = StreamMedia.Http.Format.Auto,
                         mimeType = chosenAudio.mimeType,
                         replayGain = extractTrackGainDb(resolved.playerRoot, chosenAudio.loudnessDb)
@@ -225,11 +211,7 @@ internal fun EchoScope.ytmTracks(deps: YtmDeps) {
             // HLS (.m3u8) streamable: hand the manifest to the host with Format.Hls (which it
             // maps to application/x-mpegURL playback) plus the UA/Origin/Referer the manifest needs.
             if (streamable.extras["format"] == "hls") {
-                val hlsHeaders = mapOf(
-                    "User-Agent" to (streamable.extras["ua"] ?: YtmClients.IPHONE.userAgent),
-                    "Origin" to YtmClients.ORIGIN,
-                    "Referer" to YtmClients.REFERER,
-                )
+                val hlsHeaders = ytmStreamHeaders(streamable.extras["ua"] ?: YtmClients.IPHONE.userAgent)
                 val hlsMime = streamable.extras["mime"] ?: HLS_MANIFEST_MIME
                 val cachedHls = streamable.extras["url"]
                 if (!cachedHls.isNullOrBlank()) {
@@ -286,12 +268,7 @@ internal fun EchoScope.ytmTracks(deps: YtmDeps) {
                 )
             }
             val resolved = api.resolveMediaFormats(track.id)
-            val targetTrackId = parseAudioTrackIdFromStreamableId(streamable.id)
-            val targetItag = streamable.id.removePrefix("itag_").substringBefore('_').toIntOrNull()
-            val chosen = resolved.audioFormats.firstOrNull { audioStreamableId(it) == streamable.id }
-                ?: targetTrackId?.let { tid -> resolved.audioFormats.firstOrNull { it.audioTrackId == tid } }
-                ?: targetItag?.let { itag -> resolved.audioFormats.firstOrNull { it.itag == itag } }
-                ?: resolved.audioFormats.firstOrNull()
+            val chosen = findAudioFormatByStreamableId(resolved.audioFormats, streamable.id)
                 ?: throw EchoError.Custom("no_stream", "Stream unavailable for ${track.id}").asException()
             val resolvedGain = extractTrackGainDb(resolved.playerRoot, chosen.loudnessDb)
                 ?.let { ReplayGain(trackGainDb = it) } ?: replayGain

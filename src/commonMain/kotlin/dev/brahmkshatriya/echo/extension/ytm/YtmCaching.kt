@@ -6,23 +6,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlin.time.Clock
-import kotlin.time.ExperimentalTime
 
 /**
  * TTL cache backed by EchoStorage. Every operation is best-effort:
  * storage failures degrade to uncached behaviour instead of failing requests.
  */
 internal class YtmResponseCache(private val storage: EchoStorage) {
-    @OptIn(ExperimentalTime::class)
-    private fun nowMillis(): Long = Clock.System.now().toEpochMilliseconds()
-
     suspend fun get(key: String, ttlMillis: Long): String? = runCatching {
         val raw = storage.readText(EchoStorage.StorageArea.Cache, key) ?: return null
         val sep = raw.indexOf('|')
         if (sep <= 0) return null
         val timestamp = raw.substring(0, sep).toLongOrNull() ?: return null
-        if (nowMillis() - timestamp > ttlMillis) {
+        if (nowEpochMs() - timestamp > ttlMillis) {
             try {
                 storage.delete(EchoStorage.StorageArea.Cache, key)
             } catch (e: CancellationException) {
@@ -35,10 +30,9 @@ internal class YtmResponseCache(private val storage: EchoStorage) {
         raw.substring(sep + 1)
     }.getOrNull()
 
-    @OptIn(ExperimentalTime::class)
     suspend fun put(key: String, value: String) {
         try {
-            storage.writeText(EchoStorage.StorageArea.Cache, key, "${nowMillis()}|$value")
+            storage.writeText(EchoStorage.StorageArea.Cache, key, "${nowEpochMs()}|$value")
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
