@@ -14,7 +14,7 @@ import dev.brahmkshatriya.echo.models.PartialDate
 import dev.brahmkshatriya.echo.models.Playlist
 import dev.brahmkshatriya.echo.models.QuickSearchItem
 import dev.brahmkshatriya.echo.models.SkipBehavior
-import dev.brahmkshatriya.echo.models.StandardFeedItem
+import dev.brahmkshatriya.echo.models.FeedItem
 import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Tab
 import dev.brahmkshatriya.echo.models.Track
@@ -335,13 +335,13 @@ internal fun extractDetailHeader(root: JsonObject): JsonObject? {
 
 // Flatten a parsed feed page (e.g. a filtered search response) down to its
 // Track rows, so search-backed tabs can render as plain track lists.
-internal fun collectFeedTracks(page: FeedPage<StandardFeedItem>): List<Track> {
+internal fun collectFeedTracks(page: FeedPage<FeedItem>): List<Track> {
     val out = mutableListOf<Track>()
-    fun collect(item: StandardFeedItem) {
+    fun collect(item: FeedItem) {
         when (item) {
-            is StandardFeedItem.Media -> (item.item as? Track)?.let { out += it }
-            is StandardFeedItem.Section -> out += item.items.filterIsInstance<Track>()
-            is StandardFeedItem.TrackList -> out += item.tracks
+            is FeedItem.Media -> (item.item as? Track)?.let { out += it }
+            is FeedItem.Section -> out += item.items.filterIsInstance<Track>()
+            is FeedItem.TrackList -> out += item.tracks
             else -> Unit
         }
     }

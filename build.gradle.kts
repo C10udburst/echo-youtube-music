@@ -1,5 +1,5 @@
 plugins {
-    id("dev.brahmkshatriya.echo.wasm") version "1.0.0"
+    id("dev.brahmkshatriya.echo.wasm") version "1.1.0"
 }
 
 echoExtensionRepo {
@@ -29,8 +29,6 @@ echoExtensionRepo {
                 "ytimg.com",
                 "*.ytimg.com",
             )
-            storage()
-            credentials()
             webView(
                 "music.youtube.com",
                 "youtube.com",

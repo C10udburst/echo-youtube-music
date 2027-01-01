@@ -15,7 +15,7 @@ import dev.brahmkshatriya.echo.models.PartialDate
 import dev.brahmkshatriya.echo.models.Playlist
 import dev.brahmkshatriya.echo.models.QuickSearchItem
 import dev.brahmkshatriya.echo.models.SkipBehavior
-import dev.brahmkshatriya.echo.models.StandardFeedItem
+import dev.brahmkshatriya.echo.models.FeedItem
 import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Tab
 import dev.brahmkshatriya.echo.models.Track
@@ -105,7 +105,7 @@ internal fun extractBrowseTabs(root: JsonObject): List<Tab> {
 }
 
 
-internal fun parseHomePage(root: JsonObject, isFirstPage: Boolean): FeedPage<StandardFeedItem> {
+internal fun parseHomePage(root: JsonObject, isFirstPage: Boolean): FeedPage<FeedItem> {
     val sectionList = root.obj("contents")
         ?.obj("singleColumnBrowseResultsRenderer")
         ?.arr("tabs")?.firstOrNull()?.asObj()
@@ -154,7 +154,7 @@ internal fun parseSearchSuggestions(root: JsonObject): List<QuickSearchItem> {
 }
 
 
-internal fun parseSearchPage(root: JsonObject): FeedPage<StandardFeedItem> {
+internal fun parseSearchPage(root: JsonObject): FeedPage<FeedItem> {
     val sectionList = root.obj("contents")
         ?.obj("tabbedSearchResultsRenderer")
         ?.arr("tabs")?.firstOrNull()?.asObj()
@@ -180,7 +180,7 @@ internal fun parseSearchPage(root: JsonObject): FeedPage<StandardFeedItem> {
         if (first != null && first.containsKey("musicResponsiveListItemRenderer")) {
             val mediaItems = arr.mapNotNull {
                 it.asObj()?.obj("musicResponsiveListItemRenderer")?.let(::parseResponsiveItem)
-                    ?.let(StandardFeedItem::Media)
+                    ?.let(FeedItem::Media)
             }
             return mediaItems.toFeedPage(nextCursor = extractContinuation(sectionList))
         }
@@ -194,9 +194,9 @@ internal fun parseSearchPage(root: JsonObject): FeedPage<StandardFeedItem> {
 }
 
 
-internal fun parseSections(contents: JsonArray?): List<StandardFeedItem> {
+internal fun parseSections(contents: JsonArray?): List<FeedItem> {
     if (contents == null) return emptyList()
-    val result = mutableListOf<StandardFeedItem>()
+    val result = mutableListOf<FeedItem>()
     for ((index, el) in contents.withIndex()) {
         val obj = el.asObj() ?: continue
         obj.obj("musicCarouselShelfRenderer")?.let { shelf ->
@@ -224,7 +224,7 @@ internal fun parseSections(contents: JsonArray?): List<StandardFeedItem> {
                 )
             }
             val id = moreRef?.id ?: "carousel_$index:${title.hashCode()}"
-            result += StandardFeedItem.Section(
+            result += FeedItem.Section(
                 id = id,
                 title = title,
                 items = shelfItems,
@@ -249,14 +249,14 @@ internal fun parseSections(contents: JsonArray?): List<StandardFeedItem> {
                         },
                     )
                 }
-                result += StandardFeedItem.Section(
+                result += FeedItem.Section(
                     id = moreRef?.id ?: "shelf_$index:${title.hashCode()}",
                     title = title,
                     items = shelfItems,
                     more = moreRef,
                 )
             } else {
-                shelfItems.forEach { result += StandardFeedItem.Media(it) }
+                shelfItems.forEach { result += FeedItem.Media(it) }
             }
         }
         obj.obj("gridRenderer")?.let { grid ->
@@ -266,14 +266,14 @@ internal fun parseSections(contents: JsonArray?): List<StandardFeedItem> {
             }.orEmpty()
             if (gridItems.isNotEmpty()) {
                 if (title != null) {
-                    result += StandardFeedItem.Section(
+                    result += FeedItem.Section(
                         id = "grid_$index:${title.hashCode()}",
                         title = title,
-                        layout = StandardFeedItem.Layout.Grid,
+                        layout = FeedItem.Layout.Grid,
                         items = gridItems,
                     )
                 } else {
-                    gridItems.forEach { result += StandardFeedItem.Media(it) }
+                    gridItems.forEach { result += FeedItem.Media(it) }
                 }
             }
         }
@@ -282,12 +282,12 @@ internal fun parseSections(contents: JsonArray?): List<StandardFeedItem> {
             val thumb = extractBestThumbnail(card)
             val nav = card.obj("title")?.arr("runs")?.firstOrNull()?.asObj()?.obj("navigationEndpoint")
             val topItem = parseEndpointToItem(nav, title, extractText(card.obj("subtitle")), thumb)
-            if (topItem != null) result += StandardFeedItem.Media(topItem)
+            if (topItem != null) result += FeedItem.Media(topItem)
             val nested = card.arr("contents")?.mapNotNull {
                 it.asObj()?.obj("musicResponsiveListItemRenderer")?.let(::parseResponsiveItem)
             }.orEmpty()
             if (nested.isNotEmpty()) {
-                result += StandardFeedItem.Section(
+                result += FeedItem.Section(
                     id = "top_result_${title.hashCode()}",
                     title = extractText(card.obj("header")?.obj("musicCardShelfHeaderBasicRenderer")?.obj("title"))
                         ?: "Top result",
@@ -510,7 +510,7 @@ internal fun parseMultiRowItem(obj: JsonObject): MediaItem? {
 }
 
 
-internal fun parseArtistFeed(root: JsonObject): FeedPage<StandardFeedItem> {
+internal fun parseArtistFeed(root: JsonObject): FeedPage<FeedItem> {
     val sectionList = root.obj("contents")
         ?.obj("singleColumnBrowseResultsRenderer")
         ?.arr("tabs")?.firstOrNull()?.asObj()

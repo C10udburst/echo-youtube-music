@@ -5,7 +5,7 @@ import dev.brahmkshatriya.echo.models.Artist
 import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.MediaItem
 import dev.brahmkshatriya.echo.models.Playlist
-import dev.brahmkshatriya.echo.models.StandardFeedItem
+import dev.brahmkshatriya.echo.models.FeedItem
 import dev.brahmkshatriya.echo.models.Track
 import dev.brahmkshatriya.echo.models.asException
 import kotlinx.serialization.json.JsonArray
@@ -78,9 +78,9 @@ internal fun MediaItem.withExtraState(extra: Map<String, String>): MediaItem = w
     else -> this
 }
 
-internal fun StandardFeedItem.withExtraState(extra: Map<String, String>): StandardFeedItem = when (this) {
-    is StandardFeedItem.Media -> StandardFeedItem.Media(item.withExtraState(extra))
-    is StandardFeedItem.Section -> copy(items = items.map { it.withExtraState(extra) })
-    is StandardFeedItem.TrackList -> copy(tracks = tracks.map { it.copy(extras = it.extras + extra) })
+internal fun FeedItem.withExtraState(extra: Map<String, String>): FeedItem = when (this) {
+    is FeedItem.Media -> FeedItem.Media(item.withExtraState(extra))
+    is FeedItem.Section -> copy(items = items.map { it.withExtraState(extra) })
+    is FeedItem.TrackList -> copy(tracks = tracks.map { it.copy(extras = it.extras + extra) })
     else -> this
 }

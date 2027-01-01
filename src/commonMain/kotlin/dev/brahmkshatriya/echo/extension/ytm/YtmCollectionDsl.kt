@@ -1,7 +1,6 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
 import dev.brahmkshatriya.echo.Extension
-import dev.brahmkshatriya.echo.dsl.EchoCredentials
 import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.dsl.EchoScope
 import dev.brahmkshatriya.echo.dsl.EchoStorage
@@ -14,7 +13,7 @@ import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.FormField
 import dev.brahmkshatriya.echo.models.Lyrics
 import dev.brahmkshatriya.echo.models.QuickSearchItem
-import dev.brahmkshatriya.echo.models.StandardFeedItem
+import dev.brahmkshatriya.echo.models.FeedItem
 import dev.brahmkshatriya.echo.models.StreamMedia
 import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Tab
@@ -36,7 +35,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
-internal fun EchoScope<StandardFeedItem>.ytmAlbums(deps: YtmDeps) {
+internal fun EchoScope.ytmAlbums(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
     val cacheJson = deps.cacheJson
@@ -78,7 +77,7 @@ internal fun EchoScope<StandardFeedItem>.ytmAlbums(deps: YtmDeps) {
                     "more_artist", "similar_albums" -> {
                         val artistName = a.artists.firstOrNull()?.name
                         if (artistName.isNullOrBlank()) {
-                            return@page emptyList<StandardFeedItem>().toFeedPage()
+                            return@page emptyList<FeedItem>().toFeedPage()
                         }
                         val params = if (tab.id == "more_artist") {
                             YtmSearchParams.SONGS
@@ -99,7 +98,7 @@ internal fun EchoScope<StandardFeedItem>.ytmAlbums(deps: YtmDeps) {
                             // Drop the album the user is already looking at.
                             searchPage.copy(
                                 items = searchPage.items.filterNot {
-                                    (it as? StandardFeedItem.Media)?.item?.id == a.id
+                                    (it as? FeedItem.Media)?.item?.id == a.id
                                 },
                             )
                         } else {
@@ -117,10 +116,10 @@ internal fun EchoScope<StandardFeedItem>.ytmAlbums(deps: YtmDeps) {
                         }
                         val page = parseWatchNextTracks(root)
                         if (page.items.isEmpty()) {
-                            emptyList<StandardFeedItem>().toFeedPage(nextCursor = page.nextCursor)
+                            emptyList<FeedItem>().toFeedPage(nextCursor = page.nextCursor)
                         } else {
                             listOf(
-                                StandardFeedItem.TrackList(
+                                FeedItem.TrackList(
                                     id = "recommended:${a.id}",
                                     title = "Recommended",
                                     tracks = page.items,
@@ -134,7 +133,7 @@ internal fun EchoScope<StandardFeedItem>.ytmAlbums(deps: YtmDeps) {
     }
 }
 
-internal fun EchoScope<StandardFeedItem>.ytmArtists(deps: YtmDeps) {
+internal fun EchoScope.ytmArtists(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
     val cacheJson = deps.cacheJson
@@ -161,7 +160,7 @@ internal fun EchoScope<StandardFeedItem>.ytmArtists(deps: YtmDeps) {
     }
 }
 
-internal fun EchoScope<StandardFeedItem>.ytmPlaylists(deps: YtmDeps) {
+internal fun EchoScope.ytmPlaylists(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
     val cacheJson = deps.cacheJson
@@ -217,10 +216,10 @@ internal fun EchoScope<StandardFeedItem>.ytmPlaylists(deps: YtmDeps) {
                 }
                 val items = page.items.filterNot { it.id in ownedIds }
                 if (items.isEmpty()) {
-                    emptyList<StandardFeedItem>().toFeedPage(nextCursor = page.nextCursor)
+                    emptyList<FeedItem>().toFeedPage(nextCursor = page.nextCursor)
                 } else {
                     listOf(
-                        StandardFeedItem.TrackList(
+                        FeedItem.TrackList(
                             id = "suggestions:${pl.id}",
                             title = "Suggestions",
                             tracks = items,

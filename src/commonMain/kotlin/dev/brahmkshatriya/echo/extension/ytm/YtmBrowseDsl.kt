@@ -1,7 +1,6 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
 import dev.brahmkshatriya.echo.Extension
-import dev.brahmkshatriya.echo.dsl.EchoCredentials
 import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.dsl.EchoScope
 import dev.brahmkshatriya.echo.dsl.EchoStorage
@@ -14,7 +13,6 @@ import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.FormField
 import dev.brahmkshatriya.echo.models.Lyrics
 import dev.brahmkshatriya.echo.models.QuickSearchItem
-import dev.brahmkshatriya.echo.models.StandardFeedItem
 import dev.brahmkshatriya.echo.models.StreamMedia
 import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Tab
@@ -36,7 +34,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
-internal fun EchoScope<StandardFeedItem>.ytmHome(deps: YtmDeps) {
+internal fun EchoScope.ytmHome(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
     val cacheJson = deps.cacheJson
@@ -59,9 +57,9 @@ internal fun EchoScope<StandardFeedItem>.ytmHome(deps: YtmDeps) {
     }
 }
 
-internal fun EchoScope<StandardFeedItem>.ytmLibrary(deps: YtmDeps) {
+internal fun EchoScope.ytmLibrary(deps: YtmDeps) {
     val api = deps.api
-    val creds = deps.credentials
+    val creds = deps.accounts
     val logger = deps.logger
     val cache = deps.cache
     val cacheJson = deps.cacheJson
@@ -114,7 +112,7 @@ internal fun EchoScope<StandardFeedItem>.ytmLibrary(deps: YtmDeps) {
     }
 }
 
-internal fun EchoScope<StandardFeedItem>.ytmDynamicFeeds(deps: YtmDeps) {
+internal fun EchoScope.ytmDynamicFeeds(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
     val cacheJson = deps.cacheJson

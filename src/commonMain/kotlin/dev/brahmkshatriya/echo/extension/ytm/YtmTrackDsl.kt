@@ -1,7 +1,6 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
 import dev.brahmkshatriya.echo.Extension
-import dev.brahmkshatriya.echo.dsl.EchoCredentials
 import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.dsl.EchoScope
 import dev.brahmkshatriya.echo.dsl.EchoStorage
@@ -14,7 +13,7 @@ import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.FormField
 import dev.brahmkshatriya.echo.models.Lyrics
 import dev.brahmkshatriya.echo.models.QuickSearchItem
-import dev.brahmkshatriya.echo.models.StandardFeedItem
+import dev.brahmkshatriya.echo.models.FeedItem
 import dev.brahmkshatriya.echo.models.StreamMedia
 import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Tab
@@ -36,7 +35,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
-internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
+internal fun EchoScope.ytmTracks(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
     val cacheJson = deps.cacheJson
@@ -241,7 +240,7 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
                 if (tab?.id == "more_artist") {
                     val artistName = t.artists.firstOrNull()?.name
                     if (artistName.isNullOrBlank()) {
-                        return@page emptyList<StandardFeedItem>().toFeedPage()
+                        return@page emptyList<FeedItem>().toFeedPage()
                     }
                     val root = if (cursor != null) {
                         api.search(continuation = cursor)
@@ -257,10 +256,10 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
                         .filter { it.id != t.id }
                         .distinctBy { it.id }
                     if (tracks.isEmpty()) {
-                        emptyList<StandardFeedItem>().toFeedPage(nextCursor = searchPage.nextCursor)
+                        emptyList<FeedItem>().toFeedPage(nextCursor = searchPage.nextCursor)
                     } else {
                         listOf(
-                            StandardFeedItem.TrackList(
+                            FeedItem.TrackList(
                                 id = "more_artist:${t.id}",
                                 title = "More by $artistName",
                                 tracks = tracks,
@@ -276,10 +275,10 @@ internal fun EchoScope<StandardFeedItem>.ytmTracks(deps: YtmDeps) {
                     val page = parseWatchNextTracks(root)
                     val items = page.items.filter { it.id != t.id }
                     if (items.isEmpty()) {
-                        emptyList<StandardFeedItem>().toFeedPage()
+                        emptyList<FeedItem>().toFeedPage()
                     } else {
                         listOf(
-                            StandardFeedItem.TrackList(
+                            FeedItem.TrackList(
                                 id = "up_next:${t.id}",
                                 title = "Up Next",
                                 tracks = items,

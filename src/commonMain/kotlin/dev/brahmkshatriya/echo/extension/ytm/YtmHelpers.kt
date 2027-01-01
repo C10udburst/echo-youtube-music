@@ -1,7 +1,7 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
 import dev.brahmkshatriya.echo.Extension
-import dev.brahmkshatriya.echo.dsl.EchoCredentials
+import dev.brahmkshatriya.echo.dsl.EchoAccounts
 import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.dsl.EchoScope
 import dev.brahmkshatriya.echo.dsl.EchoStorage
@@ -14,7 +14,6 @@ import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.FormField
 import dev.brahmkshatriya.echo.models.Lyrics
 import dev.brahmkshatriya.echo.models.QuickSearchItem
-import dev.brahmkshatriya.echo.models.StandardFeedItem
 import dev.brahmkshatriya.echo.models.StreamMedia
 import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Tab
@@ -67,14 +66,14 @@ internal fun String.isLibraryScoped(): Boolean =
 // account; clear it so the user gets a clean "sign in again" path.
 internal suspend fun verifyYtmSession(
     api: InnerTubeClient,
-    creds: EchoCredentials,
+    accounts: EchoAccounts,
     logger: EchoLogger,
 ) {
     val menu = runCatching { api.accountMenu() }.getOrNull() ?: return
     if (parseAccountMenu(menu) != null) return
     logger.warn("YouTube Music account menu is empty; clearing expired cookie")
     api.cookie = null
-    runCatching { creds.remove("ytm_cookie") }
+    runCatching { accounts.removeSecret("ytm_cookie") }
     throw EchoError.LoginRequired.asException(
         "Your YouTube Music session has expired. Please sign in again.",
     )

@@ -1,7 +1,6 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
 import dev.brahmkshatriya.echo.Extension
-import dev.brahmkshatriya.echo.dsl.EchoCredentials
 import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.dsl.EchoScope
 import dev.brahmkshatriya.echo.dsl.EchoStorage
@@ -14,7 +13,6 @@ import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.FormField
 import dev.brahmkshatriya.echo.models.Lyrics
 import dev.brahmkshatriya.echo.models.QuickSearchItem
-import dev.brahmkshatriya.echo.models.StandardFeedItem
 import dev.brahmkshatriya.echo.models.StreamMedia
 import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Tab
@@ -36,20 +34,17 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
-internal fun EchoScope<StandardFeedItem>.ytmAuth(deps: YtmDeps) {
+internal fun EchoScope.ytmAuth(deps: YtmDeps) {
     val api = deps.api
-    val creds = deps.credentials
-    val logger = deps.logger
 
     auth {
-        onAccountChanged { account ->
+        // The host delivers the active account's vault secrets here on startup,
+        // sign-in, account switch, and sign-out; secrets live in AuthResult.secrets.
+        onAccountChanged { account, secrets ->
             if (account == null) {
                 api.cookie = null
-                if (runCatching { creds.remove("ytm_cookie") }.isFailure) {
-                    logger.warn("Failed to remove saved YouTube Music cookie")
-                }
             } else {
-                val saved = runCatching { creds.get("ytm_cookie") }.getOrNull()
+                val saved = secrets["ytm_cookie"]
                 if (!saved.isNullOrBlank()) api.cookie = saved
             }
         }
@@ -91,9 +86,6 @@ internal fun EchoScope<StandardFeedItem>.ytmAuth(deps: YtmDeps) {
                         "Missing SAPISID cookie; finish signing in to music.youtube.com",
                     )
                 }
-                if (runCatching { creds.put("ytm_cookie", cookieHeader) }.isFailure) {
-                    logger.warn("Failed to persist YouTube Music cookie")
-                }
                 val account = runCatching {
                     parseAccountMenu(api.accountMenu())
                 }.getOrNull() ?: Account(id = "ytm_user", name = "YouTube Music")
@@ -122,9 +114,6 @@ internal fun EchoScope<StandardFeedItem>.ytmAuth(deps: YtmDeps) {
                     throw EchoError.LoginRequired.asException(
                         "Cookie header must include SAPISID (or __Secure-3PAPISID)",
                     )
-                }
-                if (runCatching { creds.put("ytm_cookie", raw) }.isFailure) {
-                    logger.warn("Failed to persist YouTube Music cookie")
                 }
                 val account = runCatching {
                     parseAccountMenu(api.accountMenu())

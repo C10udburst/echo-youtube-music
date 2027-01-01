@@ -171,8 +171,6 @@ class YtmHistoryTest {
             version = "1.0.0"
             permissions {
                 http("*.youtube.com")
-                storage()
-                credentials()
             }
         }) {
             assertTrue(Capability.TrackerMark in extension.capabilities)

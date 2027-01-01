@@ -1,7 +1,7 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
 import dev.brahmkshatriya.echo.Extension
-import dev.brahmkshatriya.echo.dsl.EchoCredentials
+import dev.brahmkshatriya.echo.dsl.EchoAccounts
 import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.dsl.EchoScope
 import dev.brahmkshatriya.echo.dsl.EchoStorage
@@ -14,7 +14,6 @@ import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.FormField
 import dev.brahmkshatriya.echo.models.Lyrics
 import dev.brahmkshatriya.echo.models.QuickSearchItem
-import dev.brahmkshatriya.echo.models.StandardFeedItem
 import dev.brahmkshatriya.echo.models.StreamMedia
 import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Tab
@@ -38,7 +37,7 @@ import kotlinx.serialization.json.put
 
 internal class YtmDeps(
     val api: InnerTubeClient,
-    val credentials: EchoCredentials,
+    val accounts: EchoAccounts,
     val logger: EchoLogger,
     val cache: YtmResponseCache,
     val suggestionPrefs: YtmSuggestionPrefs,
@@ -52,7 +51,6 @@ internal class YtmDeps(
 @Extension("ytm")
 val ytmExtension = extension {
     val api = InnerTubeClient(http)
-    val creds = credentials
     // Capture the logger: @DslMarker scopes inside auth {} hide the outer EchoScope.log.
     val logger = log
     // Capture storage-backed helpers up front; nested DSL scopes may
@@ -95,7 +93,7 @@ val ytmExtension = extension {
     val captionLyrics by useCaptionsProp
 
     val deps = YtmDeps(
-        api, credentials, logger, cache, suggestionPrefs, cacheJson,
+        api, accounts, logger, cache, suggestionPrefs, cacheJson,
         sendListeningHistory = { sendListeningHistory.value },
         useCaptionsAsLyrics = { captionLyrics.value },
     )
@@ -103,7 +101,7 @@ val ytmExtension = extension {
     onStart {
         api.gl = regionSetting.value
         api.hl = languageSetting.value
-        val savedCookie = runCatching { credentials.get("ytm_cookie") }.getOrNull()
+        val savedCookie = runCatching { accounts.getSecret("ytm_cookie") }.getOrNull()
         if (!savedCookie.isNullOrBlank()) {
             api.cookie = savedCookie
         }
