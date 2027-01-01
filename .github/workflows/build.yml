@@ -28,9 +28,8 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      # Tests run in the Test workflow (.github/workflows/test.yml).
       - name: Validate and package .ewasm
-        run: ./gradlew --no-daemon echoCheck echoPackage
+        run: ./gradlew --no-daemon echoCheck echoTest echoPackage
 
       - name: Upload .ewasm package artifact
         uses: actions/upload-artifact@v4

@@ -438,19 +438,14 @@ private fun parseGridShelf(grid: JsonObject, index: Int): List<FeedItem> {
         itemEl.asObj()?.obj("musicNavigationButtonRenderer")?.let(::parseNavigationButton)
     }
     if (categories.isNotEmpty()) {
-        return if (title != null) {
-            listOf(
-                FeedItem.Categories(
-                    id = "grid_cats_$index:${title.hashCode()}",
-                    title = title,
-                    layout = FeedItem.Layout.Grid,
-                    categories = categories,
-                ),
-            )
-        } else {
-            // Bare Category items are automatically arranged into a 2+ column grid by Echo.
-            categories
-        }
+        return listOf(
+            FeedItem.Categories(
+                id = "grid_cats_$index:${(title ?: "nav").hashCode()}",
+                title = title.orEmpty(),
+                layout = FeedItem.Layout.Grid,
+                categories = categories,
+            ),
+        )
     }
 
     val gridItems = rawItems.mapNotNull { itemEl ->

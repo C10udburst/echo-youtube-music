@@ -12,13 +12,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
 
 internal const val TAB_HOME_ALL_ID = "all"
-internal const val TAB_HOME_EXPLORE_ID = "explore"
 internal const val HOME_INITIAL_MIN_SHELVES = 5
 
 internal fun buildHomeTabs(chipTabs: List<Tab>): List<Tab> = buildList {
     add(Tab(TAB_HOME_ALL_ID, "All", mapOf("browseId" to "FEmusic_home")))
     addAll(chipTabs)
-    add(Tab(TAB_HOME_EXPLORE_ID, "Explore", mapOf("browseId" to "FEmusic_explore")))
 }
 
 /**
