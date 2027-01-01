@@ -1,16 +1,19 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
+import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.models.ByteChunkReader
 import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.PlatformKind
 import dev.brahmkshatriya.echo.models.SeekableByteStream
 import dev.brahmkshatriya.echo.models.asException
 import io.ktor.client.HttpClient
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsBytes
 import io.ktor.http.HttpHeaders
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 internal class YtmRangeResponse(
     val status: Int,
@@ -51,7 +54,12 @@ internal fun parseContentRangeTotal(header: String?): Long? {
  * Unranged progressive GETs to `googlevideo.com` are throttled server-side to ~34 KB/s,
  * whereas bounded `Range: bytes=start-end` windows run at full CDN speed (~4–6 MB/s) and
  * allow instant random-access seeking without hanging players on static Range headers.
- * Expired URLs (`HTTP 403` / `410`) trigger a transparent one-shot refresh via [onRefresh].
+ * Expired URLs (`HTTP 403` / `410`) trigger a transparent one-shot refresh via [onRefresh];
+ * persistent network failures (googlevideo dropping keep-alive connections mid-body, or the
+ * ~1 MiB PO-token cap that cuts ~20% of anonymous `visitorData` sessions) also refresh the
+ * URL after the bounded same-URL retries are exhausted, since a freshly resolved URL comes
+ * from a new signed request — and, when [onRefresh] rotates `visitorData`, a new session
+ * bucket.
  */
 internal class YtmChunkedAudioStream(
     initialUrl: String,
@@ -60,6 +68,7 @@ internal class YtmChunkedAudioStream(
     private val fetchRange: suspend (url: String, userAgent: String, rangeHeader: String) -> YtmRangeResponse,
     private val onRefresh: (suspend () -> YtmStreamUrl?)? = null,
     private val windowSizeBytes: Int = DEFAULT_WINDOW_BYTES,
+    private val logger: EchoLogger? = null,
 ) : SeekableByteStream {
 
     constructor(
@@ -69,6 +78,7 @@ internal class YtmChunkedAudioStream(
         http: HttpClient,
         onRefresh: (suspend () -> YtmStreamUrl?)? = null,
         windowSizeBytes: Int = DEFAULT_WINDOW_BYTES,
+        logger: EchoLogger? = null,
     ) : this(
         initialUrl = initialUrl,
         initialUserAgent = initialUserAgent,
@@ -80,6 +90,14 @@ internal class YtmChunkedAudioStream(
                 header(HttpHeaders.UserAgent, ua)
                 header(HttpHeaders.Origin, YtmClients.ORIGIN)
                 header("Referer", YtmClients.REFERER)
+                // The host bridge defaults extension HTTP to 15 s connect / 20 s socket;
+                // googlevideo range windows on congested mobile links need more headroom.
+                // The host clamps guest timeouts to [100 ms, 120 s]; the request timeout
+                // stays unbounded (the engine always opts responses into host streaming).
+                timeout {
+                    connectTimeoutMillis = RANGE_CONNECT_TIMEOUT_MS
+                    socketTimeoutMillis = RANGE_SOCKET_TIMEOUT_MS
+                }
             }
             val status = response.status.value
             val body = if (status == 200 || status == 206) response.bodyAsBytes() else ByteArray(0)
@@ -91,6 +109,7 @@ internal class YtmChunkedAudioStream(
         },
         onRefresh = onRefresh,
         windowSizeBytes = windowSizeBytes,
+        logger = logger,
     )
 
     init {
@@ -193,20 +212,61 @@ internal class YtmChunkedAudioStream(
             if (rangeEnd < currentOffset) return false
 
             val rangeHeader = "bytes=$currentOffset-$rangeEnd"
+            val startedAtMs = nowEpochMs()
             var refreshAttempts = 0
             var networkRetries = 0
             var lastStatus = -1
             var lastError: Throwable? = null
 
             while (true) {
-                val response = try {
-                    fetchRange(currentUrl, currentUserAgent, rangeHeader)
+                // A null response means either a thrown transport error or an empty 206;
+                // both take the same bounded-retry-then-refresh path below.
+                val response: YtmRangeResponse? = try {
+                    val r = fetchRange(currentUrl, currentUserAgent, rangeHeader)
+                    if (r.status == 206 && r.bytes.isEmpty()) {
+                        lastError = EchoError.Network(
+                            statusCode = 206,
+                            message = "YouTube returned an empty 206 for $rangeHeader",
+                        ).asException()
+                        null
+                    } else {
+                        r
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
                     lastError = t
-                    if (networkRetries < MAX_NETWORK_RETRIES) {
+                    null
+                }
+
+                if (response == null) {
+                    // Bound the stall per window (limusic #188 lesson: cap total reconnect
+                    // time, not just per-attempt retries) so a black-holed connection cannot
+                    // freeze playback for minutes before the track is skipped.
+                    if (networkRetries < MAX_NETWORK_RETRIES &&
+                        nowEpochMs() - startedAtMs < RETRY_TIME_BUDGET_MS
+                    ) {
                         networkRetries++
+                        logger?.warn(
+                            "YTM chunk retry $networkRetries/$MAX_NETWORK_RETRIES for $rangeHeader: " +
+                                (lastError?.message ?: "unknown error"),
+                        )
+                        delay(RETRY_BACKOFF_BASE_MS * networkRetries)
+                        continue
+                    }
+                    // Same-URL retries exhausted: googlevideo drops keep-alive connections
+                    // mid-body and caps ~20% of anonymous sessions at ~1 MiB, so re-resolve
+                    // (fresh signed URL, rotated visitorData) before declaring failure.
+                    if (refreshAttempts < MAX_REFRESH_RETRIES &&
+                        nowEpochMs() - startedAtMs < REFRESH_TIME_BUDGET_MS &&
+                        tryRefreshStream()
+                    ) {
+                        refreshAttempts++
+                        networkRetries = 0
+                        logger?.warn(
+                            "YTM chunk refresh after network failure, retrying $rangeHeader " +
+                                "(refresh #$refreshAttempts)",
+                        )
                         continue
                     }
                     break
@@ -214,13 +274,12 @@ internal class YtmChunkedAudioStream(
 
                 when (val status = response.status) {
                     206 -> {
+                        // The server's Content-Range total is authoritative; prefer it over
+                        // the InnerTube contentLength metadata, which can be stale/wrong.
                         parseContentRangeTotal(response.contentRange)?.let { parsedTotal ->
-                            if (knownContentLength == null) {
-                                knownContentLength = parsedTotal
-                            }
+                            knownContentLength = parsedTotal
                         }
                         val bytes = response.bytes
-                        if (bytes.isEmpty()) return false
                         val clampedEnd = rem?.let { minOf(bytes.size.toLong(), it).toInt() } ?: bytes.size
                         buffer = bytes
                         bufferPos = 0
@@ -241,11 +300,24 @@ internal class YtmChunkedAudioStream(
                         chunksFetched++
                         return bufferPos < bufferEnd
                     }
-                    416 -> return false
+                    416 -> {
+                        // Range start past the true content end — usually stale contentLength
+                        // metadata. One refresh picks up the real length; otherwise this is EOF.
+                        lastStatus = status
+                        if (refreshAttempts < MAX_REFRESH_RETRIES && tryRefreshStream()) {
+                            refreshAttempts++
+                            continue
+                        }
+                        return false
+                    }
                     403, 410 -> {
                         lastStatus = status
                         if (refreshAttempts < MAX_REFRESH_RETRIES && tryRefreshStream()) {
                             refreshAttempts++
+                            logger?.warn(
+                                "YTM chunk HTTP $status for $rangeHeader; re-resolved URL, " +
+                                    "retrying (refresh #$refreshAttempts)",
+                            )
                             continue
                         }
                         break
@@ -259,6 +331,7 @@ internal class YtmChunkedAudioStream(
 
             val msg = "YouTube audio range request $rangeHeader failed" +
                 if (lastStatus > 0) " (HTTP $lastStatus)" else ""
+            logger?.warn("YTM chunk giving up on $rangeHeader after $refreshAttempts refresh(es): $msg")
             throw EchoError.Network(
                 statusCode = lastStatus.takeIf { it > 0 },
                 message = msg,
@@ -285,7 +358,12 @@ internal class YtmChunkedAudioStream(
     companion object {
         const val INITIAL_WINDOW_BYTES: Int = 64 * 1024
         const val DEFAULT_WINDOW_BYTES: Int = 512 * 1024
-        private const val MAX_NETWORK_RETRIES: Int = 1
+        private const val MAX_NETWORK_RETRIES: Int = 3
         private const val MAX_REFRESH_RETRIES: Int = 3
+        private const val RETRY_BACKOFF_BASE_MS: Long = 200L
+        private const val RETRY_TIME_BUDGET_MS: Long = 30_000L
+        private const val REFRESH_TIME_BUDGET_MS: Long = 120_000L
+        private const val RANGE_CONNECT_TIMEOUT_MS: Long = 20_000L
+        private const val RANGE_SOCKET_TIMEOUT_MS: Long = 45_000L
     }
 }

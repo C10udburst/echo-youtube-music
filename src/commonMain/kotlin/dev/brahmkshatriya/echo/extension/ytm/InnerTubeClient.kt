@@ -449,12 +449,54 @@ internal class InnerTubeClient(
     }
 
     /**
-     * Mints a fresh anonymous `VISITOR_DATA` token from `https://music.youtube.com/` without
-     * altering login cookies or Brand Account headers. YouTube A/B tests a 1 MiB PO-token cap
-     * (~20% of `visitorData` sessions) that triggers HTTP 403 at byte 1,048,576 on `VISIONOS`
-     * streams; rotating `visitorData` before re-resolving moves the session out of that bucket.
+     * Mints a fresh anonymous `VISITOR_DATA` token without altering login cookies or Brand
+     * Account headers. YouTube A/B tests a 1 MiB PO-token cap (~20% of `visitorData` sessions)
+     * that triggers HTTP 403 at byte 1,048,576 on `VISIONOS` streams; rotating `visitorData`
+     * before re-resolving moves the session out of that bucket.
+     *
+     * Primary source: an InnerTube `/player` POST sent *without* `visitorData` (neither in the
+     * context nor as `X-Goog-Visitor-Id`) is answered with a freshly minted anonymous session
+     * token in `responseContext.visitorData`. It is a tiny API call, immune to the consent
+     * redirect wall that can bounce the HTML bootstrap through hosts the extension has no HTTP
+     * permission for (seen in the field as "does not have HTTP permission for host
+     * 'www.google.com'"), which silently broke rotation and kept capped sessions 403-ing at the
+     * 1 MiB boundary. [postWithStatus] adopts the minted token automatically while
+     * [visitorData] is blank. The HTML bootstrap stays as a fallback.
      */
     internal suspend fun rotateVisitorData(): String? {
+        val previousVisitor = visitorData
+        visitorData = null
+        val minted: String? = try {
+            val root = post(
+                "player",
+                buildJsonObject {
+                    putJsonObject("context") {
+                        putJsonObject("client") {
+                            put("clientName", YtmClients.WEB_REMIX.clientName)
+                            put("clientVersion", webClientVersion)
+                            put("hl", hl)
+                        }
+                    }
+                },
+                anonymous = true,
+            )
+            root.obj("responseContext")?.str("visitorData")?.takeIf { it.isNotBlank() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        val fresh = minted ?: visitorData?.takeIf { it.isNotBlank() }
+        if (fresh != null) {
+            if (fresh != previousVisitor) {
+                forceProbeNext = true
+                visitorDataObserver?.invoke(fresh)
+            }
+            return fresh
+        }
+        visitorData = previousVisitor
+        // Fallback: homepage ytcfg parse. May fail behind the consent wall; the caller then
+        // simply re-resolves with the previous token.
         val html = try {
             val response = http.get(YtmClients.REFERER) {
                 header("User-Agent", YtmClients.USER_AGENT_WEB)

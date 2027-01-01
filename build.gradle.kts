@@ -32,6 +32,11 @@ echoExtensionRepo {
                 "*.gstatic.com",
                 "ytimg.com",
                 "*.ytimg.com",
+                // The music.youtube.com HTML bootstrap can redirect through the consent wall,
+                // which hops via google.com in some regions; without this the redirect chain
+                // fails the permission check and visitorData rotation silently no-ops.
+                "google.com",
+                "*.google.com",
             )
             webView(
                 "music.youtube.com",

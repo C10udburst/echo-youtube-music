@@ -68,12 +68,17 @@ private fun buildAudioStreamMedia(
                 initialUserAgent = userAgent,
                 initialContentLength = contentLength,
                 http = httpClient,
+                logger = logger,
                 onRefresh = {
                     refreshCount++
-                    // First retry rotates visitorData & re-resolves; if a ciphered Premium URL
-                    // still 403s, fall back to PO-token-free VISIONOS so playback never stalls.
+                    // Rotating visitorData & re-resolving serves two failure modes:
+                    //  1. expired/refused URLs (403/410), and
+                    //  2. the ~1 MiB PO-token cap that cuts ~20% of anonymous visitorData
+                    //     sessions mid-stream — a fresh visitor moves out of that bucket.
+                    // If a ciphered Premium URL still fails after two refreshes, fall back to
+                    // PO-token-free clients so playback never stalls.
                     refreshStreamUrl(
-                        api, logger, trackId, streamableId, "expired audio chunk",
+                        api, logger, trackId, streamableId, "audio chunk",
                         rotateVisitor = true,
                         skipPremiumAuth = refreshCount >= 2,
                     )
