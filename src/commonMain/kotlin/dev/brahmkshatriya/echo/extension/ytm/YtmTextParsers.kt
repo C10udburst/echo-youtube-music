@@ -1,33 +1,8 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
-import dev.brahmkshatriya.echo.models.Account
-import dev.brahmkshatriya.echo.models.Album
-import dev.brahmkshatriya.echo.models.Artist
-import dev.brahmkshatriya.echo.models.Chapter
-import dev.brahmkshatriya.echo.models.FeedPage
-import dev.brahmkshatriya.echo.models.FeedRef
 import dev.brahmkshatriya.echo.models.ImageSource
-import dev.brahmkshatriya.echo.models.ItemAction
-import dev.brahmkshatriya.echo.models.Lyrics
-import dev.brahmkshatriya.echo.models.MediaItem
-import dev.brahmkshatriya.echo.models.PartialDate
-import dev.brahmkshatriya.echo.models.Playlist
-import dev.brahmkshatriya.echo.models.QuickSearchItem
-import dev.brahmkshatriya.echo.models.SkipBehavior
-import dev.brahmkshatriya.echo.models.StandardFeedItem
-import dev.brahmkshatriya.echo.models.Streamable
-import dev.brahmkshatriya.echo.models.Tab
-import dev.brahmkshatriya.echo.models.Track
-import dev.brahmkshatriya.echo.models.album
-import dev.brahmkshatriya.echo.models.artist
-import dev.brahmkshatriya.echo.models.playlist
-import dev.brahmkshatriya.echo.models.toFeedPage
 import dev.brahmkshatriya.echo.models.toImageSource
-import dev.brahmkshatriya.echo.models.track
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
 
 
 internal fun extractText(obj: JsonObject?): String? {
@@ -47,11 +22,18 @@ internal fun extractRuns(obj: JsonObject?): List<JsonObject> =
     obj?.arr("runs")?.mapNotNull { it.asObj() }.orEmpty()
 
 
-internal fun extractBestThumbnail(container: JsonObject?): ImageSource.Url? {
+internal fun extractBestThumbnail(
+    container: JsonObject?,
+    cookie: String? = null,
+): ImageSource.Url? {
     if (container == null) return null
     val thumbs = container.arr("thumbnails")
         ?: container.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")
+        ?: container.obj("croppedSquareThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")
         ?: container.obj("thumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")
+        ?: container.obj("thumbnail")?.obj("croppedSquareThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")
+        ?: container.obj("foregroundThumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")
+        ?: container.obj("thumbnailRenderer")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")
         ?: container.obj("thumbnail")?.arr("thumbnails")
         ?: return null
     val best = thumbs.mapNotNull { it.asObj() }
@@ -59,7 +41,12 @@ internal fun extractBestThumbnail(container: JsonObject?): ImageSource.Url? {
         ?: return null
     val rawUrl = best.str("url") ?: return null
     val url = if (rawUrl.startsWith("//")) "https:$rawUrl" else rawUrl
-    return url.toImageSource()
+    val headers = if (!cookie.isNullOrBlank() && url.startsWith(YtmClients.ORIGIN)) {
+        mapOf("Cookie" to cookie)
+    } else {
+        emptyMap()
+    }
+    return url.toImageSource(headers = headers)
 }
 
 // Only accept real m:ss / h:mm:ss shapes so stray numbers (years,
@@ -79,6 +66,3 @@ internal fun parseDurationMs(text: String?): Long? {
     for (p in parts) seconds = seconds * 60L + p
     return seconds * 1000L
 }
-
-// Timestamped tracklist lines from DJ mix / podcast descriptions, e.g.
-// "00:04:23 | 2. Love Of Yesterday - Paul Lock" or "1:02:05 - Title".

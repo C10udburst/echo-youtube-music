@@ -1,33 +1,7 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
-import dev.brahmkshatriya.echo.models.Account
-import dev.brahmkshatriya.echo.models.Album
-import dev.brahmkshatriya.echo.models.Artist
-import dev.brahmkshatriya.echo.models.Chapter
-import dev.brahmkshatriya.echo.models.FeedPage
-import dev.brahmkshatriya.echo.models.FeedRef
-import dev.brahmkshatriya.echo.models.ImageSource
-import dev.brahmkshatriya.echo.models.ItemAction
 import dev.brahmkshatriya.echo.models.Lyrics
-import dev.brahmkshatriya.echo.models.MediaItem
-import dev.brahmkshatriya.echo.models.PartialDate
-import dev.brahmkshatriya.echo.models.Playlist
-import dev.brahmkshatriya.echo.models.QuickSearchItem
-import dev.brahmkshatriya.echo.models.SkipBehavior
-import dev.brahmkshatriya.echo.models.StandardFeedItem
-import dev.brahmkshatriya.echo.models.Streamable
-import dev.brahmkshatriya.echo.models.Tab
-import dev.brahmkshatriya.echo.models.Track
-import dev.brahmkshatriya.echo.models.album
-import dev.brahmkshatriya.echo.models.artist
-import dev.brahmkshatriya.echo.models.playlist
-import dev.brahmkshatriya.echo.models.toFeedPage
-import dev.brahmkshatriya.echo.models.toImageSource
-import dev.brahmkshatriya.echo.models.track
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
 
 
 internal fun extractLyricsBrowseId(nextRoot: JsonObject): String? {
@@ -42,6 +16,29 @@ internal fun extractLyricsBrowseId(nextRoot: JsonObject): String? {
             ?.obj("browseEndpointContextSupportedConfigs")
             ?.obj("browseEndpointContextMusicConfig")?.str("pageType")
         if (pageType == "MUSIC_PAGE_TYPE_TRACK_LYRICS" || browseId.startsWith("MPLYt_")) {
+            return browseId
+        }
+    }
+    return null
+}
+
+/**
+ * Extracts the `Related` tab's browseId (`MPTRt_...`) from a `/youtubei/v1/next` response so
+ * `tracks { feed }` can load YouTube Music's real Related shelves (You might also like,
+ * Recommended playlists, Other performances, Similar artists, About the artist).
+ */
+internal fun extractRelatedBrowseId(nextRoot: JsonObject): String? {
+    val tabs = nextRoot.obj("contents")
+        ?.obj("singleColumnMusicWatchNextResultsRenderer")
+        ?.obj("tabbedRenderer")?.obj("watchNextTabbedResultsRenderer")
+        ?.arr("tabs") ?: return null
+    for (tabEl in tabs) {
+        val renderer = tabEl.asObj()?.obj("tabRenderer") ?: continue
+        val browseId = renderer.obj("endpoint")?.obj("browseEndpoint")?.str("browseId") ?: continue
+        val pageType = renderer.obj("endpoint")?.obj("browseEndpoint")
+            ?.obj("browseEndpointContextSupportedConfigs")
+            ?.obj("browseEndpointContextMusicConfig")?.str("pageType")
+        if (pageType == "MUSIC_PAGE_TYPE_TRACK_RELATED" || browseId.startsWith("MPTRt_")) {
             return browseId
         }
     }

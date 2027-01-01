@@ -4,30 +4,26 @@ import dev.brahmkshatriya.echo.models.Account
 import dev.brahmkshatriya.echo.models.Album
 import dev.brahmkshatriya.echo.models.Artist
 import dev.brahmkshatriya.echo.models.Chapter
+import dev.brahmkshatriya.echo.models.FeedItem
 import dev.brahmkshatriya.echo.models.FeedPage
-import dev.brahmkshatriya.echo.models.FeedRef
 import dev.brahmkshatriya.echo.models.ImageSource
 import dev.brahmkshatriya.echo.models.ItemAction
-import dev.brahmkshatriya.echo.models.Lyrics
-import dev.brahmkshatriya.echo.models.MediaItem
 import dev.brahmkshatriya.echo.models.PartialDate
 import dev.brahmkshatriya.echo.models.Playlist
-import dev.brahmkshatriya.echo.models.QuickSearchItem
 import dev.brahmkshatriya.echo.models.SkipBehavior
-import dev.brahmkshatriya.echo.models.StandardFeedItem
-import dev.brahmkshatriya.echo.models.Streamable
-import dev.brahmkshatriya.echo.models.Tab
 import dev.brahmkshatriya.echo.models.Track
 import dev.brahmkshatriya.echo.models.album
 import dev.brahmkshatriya.echo.models.artist
 import dev.brahmkshatriya.echo.models.playlist
 import dev.brahmkshatriya.echo.models.toFeedPage
-import dev.brahmkshatriya.echo.models.toImageSource
 import dev.brahmkshatriya.echo.models.track
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 internal val defaultTrackActions = setOf(
     ItemAction.Play, ItemAction.Radio, ItemAction.Share, ItemAction.Like, ItemAction.Save,
@@ -72,17 +68,11 @@ internal fun extractChapters(description: String?, durationMs: Long?): List<Chap
         parsed += startMs to name
     }
     if (parsed.size < 2) return emptyList()
-    return parsed.mapIndexed { idx, (startMs, name) ->
+    return parsed.mapIndexed { idx, entry ->
         val endMs = if (idx + 1 < parsed.size) parsed[idx + 1].first else durationMs
-        Chapter(name = name, startMs = startMs, endMs = endMs, skip = SkipBehavior.None)
+        Chapter(name = entry.second, startMs = entry.first, endMs = endMs, skip = SkipBehavior.None)
     }
 }
-
-/**
- * The album's own audio playlist id (`OLAK5uy_…`), read from its track rows' watch endpoints.
- * Scoped to `musicResponsiveListItemRenderer` rows so carousels of other albums don't leak in.
- */
-
 
 // Timestamped tracklist lines from DJ mix / podcast descriptions, e.g.
 // "00:04:23 | 2. Love Of Yesterday - Paul Lock" or "1:02:05 - Title".
@@ -95,13 +85,6 @@ internal val chapterTimestampHeadRegex = Regex(
 )
 
 /**
- * Parse chapters from a video description containing timestamped tracklist lines.
- * Returns an empty list unless at least two ascending timestamps are found, so ordinary
- * song descriptions never produce spurious chapters.
- */
-
-
-/**
  * The album's own audio playlist id (`OLAK5uy_…`), read from its track rows' watch endpoints.
  * Scoped to `musicResponsiveListItemRenderer` rows so carousels of other albums don't leak in.
  */
@@ -110,8 +93,7 @@ internal fun extractAlbumAudioPlaylistId(root: JsonObject): String? {
         is JsonObject -> {
             val row = insideRow || el.containsKey("musicResponsiveListItemRenderer")
             if (row) {
-                val pid = (el["playlistId"] as? kotlinx.serialization.json.JsonPrimitive)
-                    ?.contentOrNull
+                val pid = (el["playlistId"] as? JsonPrimitive)?.contentOrNull
                 if (pid != null && pid.startsWith("OLAK5uy_")) return pid
             }
             for (value in el.values) scan(value, row)?.let { return it }
@@ -123,15 +105,8 @@ internal fun extractAlbumAudioPlaylistId(root: JsonObject): String? {
         }
         else -> null
     }
-    return scan(root, false)
+    return scan(root, insideRow = false)
 }
-
-/**
- * The next-page continuation token from a browse/search/next response, preferring
- * `nextContinuationData.continuation` over `continuationCommand.token`. Also understands
- * the `appendContinuationItemsAction` / `reloadContinuationItemsCommand` wrappers.
- */
-
 
 internal fun extractArtistsFromRuns(textObj: JsonObject?): List<Artist> {
     val runs = extractRuns(textObj)
@@ -174,92 +149,204 @@ internal fun extractYear(subtitle: String?): Int? {
 }
 
 
-internal fun parseAlbumHeader(id: String, root: JsonObject, fallbackTitle: String): Album {
+private data class CollectionHeaderFields(
+    val header: JsonObject?,
+    val title: String,
+    val primarySubtitle: String?,
+    val combinedSubtitle: String?,
+    val description: String?,
+    val cover: ImageSource?,
+    val artists: List<Artist>,
+    val trackCount: Long?,
+)
+
+private fun extractCollectionHeaderFields(
+    root: JsonObject,
+    fallbackTitle: String,
+    fallbackCover: ImageSource?,
+    fallbackSubtitle: String?,
+    cookie: String?,
+    useMicroformatTextFallbacks: Boolean,
+): CollectionHeaderFields {
     val header = extractDetailHeader(root)
-    val title = header?.let { extractText(it.obj("title")) } ?: fallbackTitle
+    val micro = root.obj("microformat")?.obj("microformatDataRenderer")
+    val title = header?.let { extractText(it.obj("title")) }
+        ?: (if (useMicroformatTextFallbacks) micro?.str("title")?.takeIf { it.isNotBlank() } else null)
+        ?: fallbackTitle
     val subtitleObj = header?.obj("subtitle")
-    val subtitle = extractText(subtitleObj)
+    val primarySubtitle = extractText(subtitleObj)
     val secondSubtitle = extractText(header?.obj("secondSubtitle"))
     val description = extractText(header?.obj("description")?.obj("musicDescriptionShelfRenderer")?.obj("description"))
         ?: extractText(header?.obj("description"))
-    val thumb = extractBestThumbnail(header)
+        ?: (if (useMicroformatTextFallbacks) micro?.str("description")?.takeIf { it.isNotBlank() } else null)
+    val cover = extractBestThumbnail(header, cookie)
+        ?: extractBestThumbnail(root.obj("background"), cookie)
+        ?: extractBestThumbnail(micro, cookie)
+        ?: fallbackCover
     val artists = extractArtistsFromRuns(header?.obj("straplineTextOne") ?: subtitleObj)
-    val year = extractYear(subtitle)
+    val trackCount = parseTrackCount(secondSubtitle)
+    val combinedSubtitle = listOfNotNull(primarySubtitle, secondSubtitle)
+        .joinToString(" • ")
+        .ifBlank { fallbackSubtitle }
+    return CollectionHeaderFields(
+        header = header,
+        title = title,
+        primarySubtitle = primarySubtitle,
+        combinedSubtitle = combinedSubtitle,
+        description = description,
+        cover = cover,
+        artists = artists,
+        trackCount = trackCount,
+    )
+}
+
+internal fun parseAlbumHeader(
+    id: String,
+    root: JsonObject,
+    fallbackTitle: String,
+    fallbackCover: ImageSource? = null,
+    cookie: String? = null,
+): Album {
+    val fields = extractCollectionHeaderFields(
+        root = root,
+        fallbackTitle = fallbackTitle,
+        fallbackCover = fallbackCover,
+        fallbackSubtitle = null,
+        cookie = cookie,
+        useMicroformatTextFallbacks = false,
+    )
+    val year = extractYear(fields.primarySubtitle)
+    val isExplicit = hasExplicitBadge(fields.header?.arr("subtitleBadges"))
     // Audio playlist id (OLAK5uy_...) is what the like endpoint targets for library saves.
-    val audioPlaylistId = header?.str("audioPlaylistId")
-    return album(id, title) {
-        this.subtitle = listOfNotNull(subtitle, secondSubtitle).joinToString(" • ").ifBlank { null }
-        this.description = description
-        cover = thumb
-        this.artists = artists
+    val audioPlaylistId = fields.header?.str("audioPlaylistId")
+    return album(id, fields.title) {
+        type = parseAlbumType(fields.primarySubtitle)
+        subtitle = fields.combinedSubtitle
+        description = fields.description
+        cover = fields.cover
+        artists = fields.artists
+        trackCount = fields.trackCount
+        this.isExplicit = isExplicit
         releaseDate = year?.let { PartialDate(it) }
         extras { if (!audioPlaylistId.isNullOrBlank()) put("audioPlaylistId", audioPlaylistId) }
         actions(*defaultAlbumActions.toTypedArray())
     }
 }
 
-
-internal fun parsePlaylistHeader(id: String, root: JsonObject, fallbackTitle: String): Playlist {
-    val header = extractDetailHeader(root)
-    val title = header?.let { extractText(it.obj("title")) } ?: fallbackTitle
-    val subtitleObj = header?.obj("subtitle")
-    val subtitle = extractText(subtitleObj)
-    val secondSubtitle = extractText(header?.obj("secondSubtitle"))
-    val description = extractText(header?.obj("description")?.obj("musicDescriptionShelfRenderer")?.obj("description"))
-        ?: extractText(header?.obj("description"))
-    val thumb = extractBestThumbnail(header)
-    val artists = extractArtistsFromRuns(header?.obj("straplineTextOne") ?: subtitleObj)
-    return playlist(id, title) {
-        this.subtitle = listOfNotNull(subtitle, secondSubtitle).joinToString(" • ").ifBlank { null }
-        this.description = description
-        cover = thumb
-        this.artists = artists
+internal fun parsePlaylistHeader(
+    id: String,
+    root: JsonObject,
+    fallbackTitle: String,
+    fallbackCover: ImageSource? = null,
+    fallbackSubtitle: String? = null,
+    cookie: String? = null,
+): Playlist {
+    val fields = extractCollectionHeaderFields(
+        root = root,
+        fallbackTitle = fallbackTitle,
+        fallbackCover = fallbackCover,
+        fallbackSubtitle = fallbackSubtitle,
+        cookie = cookie,
+        useMicroformatTextFallbacks = true,
+    )
+    return playlist(id, fields.title) {
+        subtitle = fields.combinedSubtitle
+        description = fields.description
+        cover = fields.cover
+        artists = fields.artists
+        trackCount = fields.trackCount
         actions(*defaultContainerActions.toTypedArray())
     }
 }
 
-
-internal fun parseArtistHeader(id: String, root: JsonObject, fallbackName: String): Artist {
-    val header = root.obj("header")?.obj("musicImmersiveHeaderRenderer")
+internal fun extractArtistHeaderObject(root: JsonObject): JsonObject? =
+    root.obj("header")?.obj("musicImmersiveHeaderRenderer")
         ?: root.obj("header")?.obj("musicVisualHeaderRenderer")
         ?: extractDetailHeader(root)
+
+internal fun extractArtistRadioSeed(root: JsonObject): YtmRadioSeed? {
+    val header = extractArtistHeaderObject(root) ?: return null
+    val radioEndpoint = header.obj("startRadioButton")?.obj("buttonRenderer")
+        ?.obj("navigationEndpoint")?.obj("watchEndpoint")
+        ?: return null
+    val playlistId = radioEndpoint.str("playlistId")?.takeIf { it.isNotBlank() } ?: return null
+    return YtmRadioSeed(
+        playlistId = playlistId,
+        videoId = radioEndpoint.str("videoId")?.takeIf { it.isNotBlank() },
+        params = radioEndpoint.str("params")?.takeIf { it.isNotBlank() },
+    )
+}
+
+internal fun parseArtistHeader(
+    id: String,
+    root: JsonObject,
+    fallbackName: String,
+    fallbackCover: ImageSource? = null,
+    cookie: String? = null,
+): Artist {
+    val header = extractArtistHeaderObject(root)
     val name = header?.let { extractText(it.obj("title")) } ?: fallbackName
     val description = extractText(header?.obj("description"))
-    val thumb = extractBestThumbnail(header)
-    // Subscribe button text reflects follow state; subscriber count feeds actions { follow }.
-    val subscribeText = extractText(
-        header?.obj("subscribeButton")?.obj("buttonRenderer")?.obj("text")
+    val thumb = extractBestThumbnail(header, cookie) ?: fallbackCover
+    val monthlyListeners = extractText(header?.obj("monthlyListenerCount"))
+
+    // Live WEB_REMIX returns subscriptionButton.subscribeButtonRenderer { subscribed, subscriberCountText };
+    // keep fallback to legacy subscribeButton.buttonRenderer + header.subscriberCountText.
+    val subRenderer = header?.obj("subscriptionButton")?.obj("subscribeButtonRenderer")
+    val legacySubscribeText = extractText(
+        header?.obj("subscribeButton")?.obj("buttonRenderer")?.obj("text"),
     )?.lowercase()
-    val subscribed = when {
-        subscribeText == null -> null
-        subscribeText.contains("subscribed") || subscribeText.contains("unsubscribe") -> true
-        subscribeText.contains("subscribe") -> false
-        else -> null
-    }
-    val followerCount = parseCompactCount(extractText(header?.obj("subscriberCountText")))
+    val subscribed = subRenderer?.get("subscribed")?.jsonPrimitive?.booleanOrNull
+        ?: when {
+            legacySubscribeText == null -> null
+            legacySubscribeText.contains("subscribed") || legacySubscribeText.contains("unsubscribe") -> true
+            legacySubscribeText.contains("subscribe") -> false
+            else -> null
+        }
+    val subCountText = extractText(subRenderer?.obj("subscriberCountText"))
+        ?: extractText(header?.obj("subscriberCountText"))
+    val followerCount = parseCompactCount(subCountText)
+    val radioSeed = extractArtistRadioSeed(root)
     return artist(id, name) {
+        subtitle = monthlyListeners ?: subCountText
         bio = description
         cover = thumb
+        background = thumb
         extras {
             if (subscribed != null) put("subscribed", subscribed.toString())
             if (followerCount != null) put("followerCount", followerCount.toString())
+            if (radioSeed != null) {
+                put("radioPlaylistId", radioSeed.playlistId)
+                radioSeed.videoId?.let { put("radioVideoId", it) }
+                radioSeed.params?.let { put("radioParams", it) }
+            }
         }
         actions(*defaultArtistActions.toTypedArray())
     }
 }
 
+private fun parseTrackCount(text: String?): Long? {
+    if (text.isNullOrBlank()) return null
+    val match = Regex("""([\d,]+)\s+(?:songs?|tracks?|episodes?)""", RegexOption.IGNORE_CASE).find(text)
+        ?: return null
+    return match.groupValues[1].replace(",", "").toLongOrNull()
+}
+
+
+internal fun hasTrackListEnvelope(root: JsonObject): Boolean =
+    root.containsKey("contents") ||
+        root.containsKey("continuationContents") ||
+        root.containsKey("onResponseReceivedActions") ||
+        root.containsKey("onResponseReceivedEndpoints")
 
 internal fun parseListTracks(root: JsonObject, parentAlbum: Album? = null): FeedPage<Track> {
     // Every shape this parser reads is wrapped in one of these containers; a response
     // with none of them is unrecognised, not "an empty playlist".
-    if (
-        !root.containsKey("contents") && !root.containsKey("continuationContents") &&
-        !root.containsKey("onResponseReceivedActions") && !root.containsKey("onResponseReceivedEndpoints")
-    ) {
+    if (!hasTrackListEnvelope(root)) {
         unrecognizedResponse(
             "parseListTracks",
-            "contents, continuationContents, or onResponseReceivedActions/"
-                + "onResponseReceivedEndpoints",
+            "contents, continuationContents, or onResponseReceivedActions/" +
+                "onResponseReceivedEndpoints",
         )
     }
     val secondary = root.obj("contents")
@@ -313,35 +400,47 @@ internal fun parseListTracks(root: JsonObject, parentAlbum: Album? = null): Feed
         }
     }.orEmpty()
 
+    // On twoColumnBrowseResultsRenderer pages (albums & playlists), secondaryContents's
+    // sectionListRenderer.continuations belongs to subsequent feed sections (e.g. "Related
+    // playlists"), NOT more tracks of the shelf; track continuations live inside the shelf.
     val next = extractContinuation(contShelf ?: appended ?: browseShelf)
-        ?: extractContinuation(secondary ?: primary)
+        ?: if (browseShelf == null) extractContinuation(secondary ?: primary) else extractContinuation(primary)
     return items.toFeedPage(nextCursor = next)
 }
 
 
+private fun unwrapDetailHeader(container: JsonObject?): JsonObject? {
+    if (container == null) return null
+    return container.obj("musicResponsiveHeaderRenderer")
+        ?: container.obj("musicDetailHeaderRenderer")
+        ?: container.obj("musicEditablePlaylistDetailHeaderRenderer")?.obj("header")?.let { editable ->
+            editable.obj("musicResponsiveHeaderRenderer")
+                ?: editable.obj("musicDetailHeaderRenderer")
+        }
+}
+
 internal fun extractDetailHeader(root: JsonObject): JsonObject? {
-    root.obj("contents")?.obj("twoColumnBrowseResultsRenderer")
+    val tabContents = root.obj("contents")?.obj("twoColumnBrowseResultsRenderer")
         ?.arr("tabs")?.firstOrNull()?.asObj()
         ?.obj("tabRenderer")?.obj("content")
         ?.obj("sectionListRenderer")?.arr("contents")
-        ?.firstOrNull()?.asObj()
-        ?.obj("musicResponsiveHeaderRenderer")
-        ?.let { return it }
-    return root.obj("header")?.obj("musicDetailHeaderRenderer")
-        ?: root.obj("header")?.obj("musicResponsiveHeaderRenderer")
-        ?: root.obj("header")?.obj("musicEditablePlaylistDetailHeaderRenderer")
-            ?.obj("header")?.obj("musicDetailHeaderRenderer")
+    if (tabContents != null) {
+        for (el in tabContents) {
+            unwrapDetailHeader(el.asObj())?.let { return it }
+        }
+    }
+    return unwrapDetailHeader(root.obj("header"))
 }
 
 // Flatten a parsed feed page (e.g. a filtered search response) down to its
 // Track rows, so search-backed tabs can render as plain track lists.
-internal fun collectFeedTracks(page: FeedPage<StandardFeedItem>): List<Track> {
+internal fun collectFeedTracks(page: FeedPage<FeedItem>): List<Track> {
     val out = mutableListOf<Track>()
-    fun collect(item: StandardFeedItem) {
+    fun collect(item: FeedItem) {
         when (item) {
-            is StandardFeedItem.Media -> (item.item as? Track)?.let { out += it }
-            is StandardFeedItem.Section -> out += item.items.filterIsInstance<Track>()
-            is StandardFeedItem.TrackList -> out += item.tracks
+            is FeedItem.Media -> (item.item as? Track)?.let { out += it }
+            is FeedItem.Section -> out += item.items.filterIsInstance<Track>()
+            is FeedItem.TrackList -> out += item.tracks
             else -> Unit
         }
     }
@@ -368,9 +467,9 @@ internal fun parseWatchNextTracks(root: JsonObject): FeedPage<Track> {
     ) {
         unrecognizedResponse(
             "parseWatchNextTracks",
-            "contents.singleColumnMusicWatchNextResultsRenderer.tabs[].tabRenderer.content."
-                + "musicQueueRenderer.content.playlistPanelRenderer or "
-                + "continuationContents.playlistPanelContinuation",
+            "contents.singleColumnMusicWatchNextResultsRenderer.tabs[].tabRenderer.content." +
+                "musicQueueRenderer.content.playlistPanelRenderer or " +
+                "continuationContents.playlistPanelContinuation",
         )
     }
 
@@ -406,23 +505,106 @@ internal fun mapVideoType(musicVideoType: String?): Track.Type = when (musicVide
 }
 
 
-internal fun parseAccountMenu(root: JsonObject): Account? {
+private const val ACCOUNT_PLAN_PREMIUM = "Premium"
+private const val ACCOUNT_PLAN_FREE = "Free"
+
+private val PAID_MEMBERSHIP_BROWSE_IDS = setOf(
+    "SPpaid_memberships",
+    "FEmemberships_and_purchases",
+    "FEpaid_memberships",
+    "FEmembership_detail",
+)
+
+internal fun stripPlanTierFromSubtitle(subtitle: String?): String? {
+    val trimmed = subtitle?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    if (trimmed == ACCOUNT_PLAN_PREMIUM || trimmed == ACCOUNT_PLAN_FREE) return null
+    for (prefix in listOf("$ACCOUNT_PLAN_PREMIUM • ", "$ACCOUNT_PLAN_FREE • ")) {
+        if (trimmed.startsWith(prefix)) {
+            return trimmed.removePrefix(prefix).trim().takeIf { it.isNotBlank() }
+        }
+    }
+    return trimmed
+}
+
+internal fun formatAccountSubtitle(identity: String?, isPremium: Boolean?): String? {
+    val cleanIdentity = stripPlanTierFromSubtitle(identity)
+    val plan = when (isPremium) {
+        true -> ACCOUNT_PLAN_PREMIUM
+        false -> ACCOUNT_PLAN_FREE
+        null -> return cleanIdentity
+    }
+    return if (cleanIdentity != null) "$plan • $cleanIdentity" else plan
+}
+
+/**
+ * Fallback Premium subscription detector for `/youtubei/v1/account/account_menu`.
+ *
+ * Non-subscribers see a "Get Music Premium" upgrade link (`browseId = SPunlimited` or
+ * `/music_premium`), whereas active YouTube/Music Premium subscribers see Paid Memberships
+ * management (`SPpaid_memberships` / `FEmemberships_and_purchases` / `/paid_memberships`)
+ * without an upgrade prompt.
+ */
+internal fun parseAccountMenuPremium(root: JsonObject): Boolean? {
+    var hasUpgradePrompt = false
+    var hasPaidMemberships = false
+
+    fun walk(element: JsonElement) {
+        when (element) {
+            is JsonObject -> {
+                val browseId = element.str("browseId")
+                if (browseId == "SPunlimited") {
+                    hasUpgradePrompt = true
+                } else if (browseId in PAID_MEMBERSHIP_BROWSE_IDS) {
+                    hasPaidMemberships = true
+                }
+                val url = element.str("url")
+                if (!url.isNullOrBlank()) {
+                    if (url.contains("/music_premium")) hasUpgradePrompt = true
+                    if (url.contains("/paid_memberships")) hasPaidMemberships = true
+                }
+                for (value in element.values) {
+                    walk(value)
+                }
+            }
+            is JsonArray -> {
+                for (item in element) {
+                    walk(item)
+                }
+            }
+            else -> {}
+        }
+    }
+
+    walk(root)
+    return when {
+        hasUpgradePrompt -> false
+        hasPaidMemberships -> true
+        else -> null
+    }
+}
+
+internal fun parseAccountMenu(root: JsonObject, isPremium: Boolean? = null): Account? {
     val header = findObjectByKey(root, "activeAccountHeaderRenderer") ?: return null
     val name = extractText(header.obj("accountName")) ?: return null
     val handle = extractText(header.obj("channelHandle"))
     val email = extractText(header.obj("email"))
     val avatar = extractBestThumbnail(header.obj("accountPhoto"))
     val id = handle ?: email ?: name
+    val resolvedPremium = isPremium ?: parseAccountMenuPremium(root)
+    val extras = buildMap {
+        resolvedPremium?.let { put("is_premium", it.toString()) }
+    }
     return Account(
         id = id,
         name = name,
         avatar = avatar,
-        subtitle = handle ?: email,
+        subtitle = formatAccountSubtitle(handle ?: email, resolvedPremium),
+        extras = extras,
     )
 }
 
 
-internal fun findObjectByKey(element: kotlinx.serialization.json.JsonElement, targetKey: String): JsonObject? {
+internal fun findObjectByKey(element: JsonElement, targetKey: String): JsonObject? {
     when (element) {
         is JsonObject -> {
             element[targetKey]?.asObj()?.let { return it }

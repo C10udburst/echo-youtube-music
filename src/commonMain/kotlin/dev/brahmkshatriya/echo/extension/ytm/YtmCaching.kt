@@ -2,36 +2,41 @@ package dev.brahmkshatriya.echo.extension.ytm
 
 import dev.brahmkshatriya.echo.dsl.EchoStorage
 import dev.brahmkshatriya.echo.models.QuickSearchItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlin.time.Clock
-import kotlin.time.ExperimentalTime
 
 /**
  * TTL cache backed by EchoStorage. Every operation is best-effort:
  * storage failures degrade to uncached behaviour instead of failing requests.
  */
 internal class YtmResponseCache(private val storage: EchoStorage) {
-    @OptIn(ExperimentalTime::class)
-    private fun nowMillis(): Long = Clock.System.now().toEpochMilliseconds()
-
     suspend fun get(key: String, ttlMillis: Long): String? = runCatching {
         val raw = storage.readText(EchoStorage.StorageArea.Cache, key) ?: return null
         val sep = raw.indexOf('|')
         if (sep <= 0) return null
         val timestamp = raw.substring(0, sep).toLongOrNull() ?: return null
-        if (nowMillis() - timestamp > ttlMillis) {
-            runCatching { storage.delete(EchoStorage.StorageArea.Cache, key) }
+        if (nowEpochMs() - timestamp > ttlMillis) {
+            try {
+                storage.delete(EchoStorage.StorageArea.Cache, key)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort cache eviction.
+            }
             return null
         }
         raw.substring(sep + 1)
     }.getOrNull()
 
-    @OptIn(ExperimentalTime::class)
     suspend fun put(key: String, value: String) {
-        runCatching {
-            storage.writeText(EchoStorage.StorageArea.Cache, key, "${nowMillis()}|$value")
+        try {
+            storage.writeText(EchoStorage.StorageArea.Cache, key, "${nowEpochMs()}|$value")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort cache write.
         }
     }
 }
@@ -68,7 +73,13 @@ internal suspend fun cachedJsonObjectIf(
     }
     val fresh = fetch()
     if (worthCaching(fresh)) {
-        runCatching { cache.put(key, json.encodeToString(JsonObject.serializer(), fresh)) }
+        try {
+            cache.put(key, json.encodeToString(JsonObject.serializer(), fresh))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort cache write.
+        }
     }
     return fresh
 }
@@ -94,7 +105,13 @@ internal class YtmSuggestionPrefs(private val storage: EchoStorage) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return
         val updated = deleted() + trimmed
-        runCatching { storage.writeText(area, key, updated.joinToString("\n")) }
+        try {
+            storage.writeText(area, key, updated.joinToString("\n"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort persistence.
+        }
     }
 
     suspend fun filter(items: List<QuickSearchItem>): List<QuickSearchItem> {

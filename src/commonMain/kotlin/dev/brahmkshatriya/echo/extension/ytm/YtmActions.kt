@@ -3,9 +3,9 @@ package dev.brahmkshatriya.echo.extension.ytm
 import dev.brahmkshatriya.echo.models.Album
 import dev.brahmkshatriya.echo.models.Artist
 import dev.brahmkshatriya.echo.models.EchoError
+import dev.brahmkshatriya.echo.models.FeedItem
 import dev.brahmkshatriya.echo.models.MediaItem
 import dev.brahmkshatriya.echo.models.Playlist
-import dev.brahmkshatriya.echo.models.StandardFeedItem
 import dev.brahmkshatriya.echo.models.Track
 import dev.brahmkshatriya.echo.models.asException
 import kotlinx.serialization.json.JsonArray
@@ -55,16 +55,17 @@ internal suspend fun InnerTubeClient.subscribeChannel(channelId: String, subscri
     post(if (subscribed) "subscription/subscribe" else "subscription/unsubscribe", body)
 }
 
-/** Parse compact counts like "1.2M subscribers" or "12,345 fans" into a number. */
+/** Parse compact counts like "1.2M subscribers", "7.5bn plays", or "12,345 fans" into a number. */
 internal fun parseCompactCount(text: String?): Long? {
     if (text.isNullOrBlank()) return null
-    val match = Regex("""(\d[\d.,]*)\s*([KMB]?)""", RegexOption.IGNORE_CASE).find(text) ?: return null
+    val match = Regex("""(\d[\d.,]*)\s*(bn|[KMB])?(?:\b|$)""", RegexOption.IGNORE_CASE).find(text)
+        ?: return null
     val digits = match.groupValues[1].replace(",", "")
     val base = digits.toDoubleOrNull() ?: return null
     val multiplier = when (match.groupValues[2].uppercase()) {
         "K" -> 1_000.0
         "M" -> 1_000_000.0
-        "B" -> 1_000_000_000.0
+        "B", "BN" -> 1_000_000_000.0
         else -> 1.0
     }
     return (base * multiplier).toLong()
@@ -78,9 +79,9 @@ internal fun MediaItem.withExtraState(extra: Map<String, String>): MediaItem = w
     else -> this
 }
 
-internal fun StandardFeedItem.withExtraState(extra: Map<String, String>): StandardFeedItem = when (this) {
-    is StandardFeedItem.Media -> StandardFeedItem.Media(item.withExtraState(extra))
-    is StandardFeedItem.Section -> copy(items = items.map { it.withExtraState(extra) })
-    is StandardFeedItem.TrackList -> copy(tracks = tracks.map { it.copy(extras = it.extras + extra) })
+internal fun FeedItem.withExtraState(extra: Map<String, String>): FeedItem = when (this) {
+    is FeedItem.Media -> FeedItem.Media(item.withExtraState(extra))
+    is FeedItem.Section -> copy(items = items.map { it.withExtraState(extra) })
+    is FeedItem.TrackList -> copy(tracks = tracks.map { it.copy(extras = it.extras + extra) })
     else -> this
 }

@@ -1,67 +1,135 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
-import dev.brahmkshatriya.echo.Extension
-import dev.brahmkshatriya.echo.dsl.EchoCredentials
-import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.dsl.EchoScope
-import dev.brahmkshatriya.echo.dsl.EchoStorage
-import dev.brahmkshatriya.echo.dsl.extension
-import dev.brahmkshatriya.echo.models.Account
-import dev.brahmkshatriya.echo.models.AuthResult
-import dev.brahmkshatriya.echo.models.ChoiceOption
-import dev.brahmkshatriya.echo.models.DeepLinkTarget
 import dev.brahmkshatriya.echo.models.EchoError
-import dev.brahmkshatriya.echo.models.FormField
-import dev.brahmkshatriya.echo.models.Lyrics
-import dev.brahmkshatriya.echo.models.QuickSearchItem
-import dev.brahmkshatriya.echo.models.StandardFeedItem
-import dev.brahmkshatriya.echo.models.StreamMedia
-import dev.brahmkshatriya.echo.models.Streamable
+import dev.brahmkshatriya.echo.models.FeedButtons
+import dev.brahmkshatriya.echo.models.FeedItem
+import dev.brahmkshatriya.echo.models.FeedPage
 import dev.brahmkshatriya.echo.models.Tab
-import dev.brahmkshatriya.echo.models.WebProfile
-import dev.brahmkshatriya.echo.models.album
-import dev.brahmkshatriya.echo.models.artist
 import dev.brahmkshatriya.echo.models.asException
-import dev.brahmkshatriya.echo.models.playlist
-import dev.brahmkshatriya.echo.models.radio
 import dev.brahmkshatriya.echo.models.toFeedPage
-import dev.brahmkshatriya.echo.models.toStreamMedia
-import dev.brahmkshatriya.echo.models.track
-import kotlin.time.Clock
-import kotlin.time.ExperimentalTime
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
 
-internal fun EchoScope<StandardFeedItem>.ytmHome(deps: YtmDeps) {
+internal const val TAB_HOME_ALL_ID = "all"
+internal const val HOME_INITIAL_MIN_SHELVES = 5
+
+internal fun buildHomeTabs(chipTabs: List<Tab>): List<Tab> = buildList {
+    add(Tab(TAB_HOME_ALL_ID, "All", mapOf("browseId" to "FEmusic_home")))
+    addAll(chipTabs)
+}
+
+/**
+ * `FEmusic_home` page 1 typically returns only 2–3 shelves; music.youtube.com immediately follows
+ * its first continuation so ~6 shelves fill the initial viewport. Eagerly fetches one continuation
+ * page when page 1 has fewer than [minShelves] shelves, keeping any failures non-fatal.
+ */
+internal suspend fun hydrateInitialHomePage(
+    firstPage: FeedPage<FeedItem>,
+    minShelves: Int = HOME_INITIAL_MIN_SHELVES,
+    fetchContinuation: suspend (String) -> JsonObject,
+): FeedPage<FeedItem> {
+    val token = firstPage.nextCursor
+    if (firstPage.items.size >= minShelves || token.isNullOrBlank()) return firstPage
+    val contRoot = try {
+        fetchContinuation(token)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        return firstPage
+    }
+    val nextPage = try {
+        parseHomePage(contRoot, isFirstPage = false)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        return firstPage
+    }
+    if (nextPage.items.isEmpty()) return firstPage.copy(nextCursor = nextPage.nextCursor)
+    val seenIds = firstPage.items.mapTo(HashSet()) { it.id }
+    val merged = firstPage.items + nextPage.items.filter { seenIds.add(it.id) }
+    return firstPage.copy(
+        items = merged,
+        nextCursor = nextPage.nextCursor,
+    )
+}
+
+internal fun EchoScope.ytmHome(deps: YtmDeps) {
     val api = deps.api
+    val accounts = deps.accounts
+    val logger = deps.logger
     val cache = deps.cache
     val cacheJson = deps.cacheJson
 
     home {
         feed {
+            tabs {
+                if (api.isAuthenticated) {
+                    val nowMs = nowEpochMs()
+                    if (nowMs - deps.lastSessionCheckMs > SESSION_CHECK_INTERVAL_MS) {
+                        deps.lastSessionCheckMs = nowMs
+                        refreshAccountSubscriptionStatus(api, accounts, logger)
+                    }
+                }
+                val root = cachedJsonObject(
+                    cache, cacheJson, "home:FEmusic_home:", TTL_HOME_MS, api.isAuthenticated,
+                ) {
+                    api.browse(browseId = "FEmusic_home")
+                }
+                deps.pendingHomeRoot = root
+                val chips = try {
+                    extractBrowseTabs(root)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                buildHomeTabs(chips)
+            }
             page { tab, cursor ->
                 val browseId = tab?.extras?.get("browseId") ?: "FEmusic_home"
                 val params = tab?.extras?.get("params")
-                val root = if (cursor != null) {
-                    api.browse(continuation = cursor)
-                } else {
-                    cachedJsonObject(cache, cacheJson, "home:$browseId:${params.orEmpty()}", TTL_HOME_MS, api.isAuthenticated) {
+                val isDefaultHome = cursor == null && (tab == null || tab.id == TAB_HOME_ALL_ID) && params.isNullOrBlank()
+                val root = when {
+                    cursor != null -> api.browse(continuation = cursor)
+                    isDefaultHome && deps.pendingHomeRoot != null -> {
+                        val pending = deps.pendingHomeRoot!!
+                        deps.pendingHomeRoot = null
+                        pending
+                    }
+                    else -> cachedJsonObject(
+                        cache, cacheJson, "home:$browseId:${params.orEmpty()}", TTL_HOME_MS, api.isAuthenticated,
+                    ) {
                         api.browse(browseId = browseId, params = params)
                     }
                 }
-                parseHomePage(root, isFirstPage = tab == null && cursor == null)
+                // Tabs are provided up front by tabs { ... }; keep page.tabs null so switching chips
+                // never clobbers the top chip bar. On continuation EOF YouTube may return a bare
+                // responseContext with no contents envelope; finish pagination cleanly.
+                if (cursor != null && !hasTrackListEnvelope(root)) {
+                    return@page emptyList<FeedItem>().toFeedPage(nextCursor = null)
+                }
+                val page = parseHomePage(root, isFirstPage = false)
+                if (cursor == null && browseId == "FEmusic_home") {
+                    hydrateInitialHomePage(page) { cont ->
+                        cachedJsonObject(
+                            cache, cacheJson, "home-cont:$browseId:${params.orEmpty()}:$cont",
+                            TTL_HOME_MS, api.isAuthenticated,
+                        ) {
+                            api.browse(continuation = cont)
+                        }
+                    }
+                } else {
+                    page
+                }
             }
         }
     }
 }
 
-internal fun EchoScope<StandardFeedItem>.ytmLibrary(deps: YtmDeps) {
+internal fun EchoScope.ytmLibrary(deps: YtmDeps) {
     val api = deps.api
-    val creds = deps.credentials
+    val accounts = deps.accounts
     val logger = deps.logger
     val cache = deps.cache
     val cacheJson = deps.cacheJson
@@ -79,29 +147,30 @@ internal fun EchoScope<StandardFeedItem>.ytmLibrary(deps: YtmDeps) {
                 Tab("moods", "Moods & Genres", mapOf("browseId" to "FEmusic_moods_and_genres")),
             )
             page { tab, cursor ->
-                // Friendly sign-in prompt instead of a raw error for guests.
-                if (!api.isAuthenticated) {
+                val browseId = tab?.extras?.get("browseId") ?: "FEmusic_liked_playlists"
+                // Moods & Genres is public; every personal library tab requires sign-in.
+                if (browseId.isLibraryScoped() && !api.isAuthenticated) {
                     throw EchoError.LoginRequired.asException(
                         "Sign in to YouTube Music to see your library, liked songs, and playlists.",
                     )
                 }
-                // If the cookie no longer maps to an account, clear it so
-                // the next action offers a fresh sign-in (throttled to one probe).
-                @OptIn(ExperimentalTime::class)
-                val nowMs = Clock.System.now().toEpochMilliseconds()
-                if (nowMs - deps.lastSessionCheckMs > SESSION_CHECK_INTERVAL_MS) {
-                    deps.lastSessionCheckMs = nowMs
-                    verifyYtmSession(api, creds, logger)
+                if (api.isAuthenticated) {
+                    // If the cookie no longer maps to an account, clear it so
+                    // the next action offers a fresh sign-in (throttled to one probe).
+                    val nowMs = nowEpochMs()
+                    if (nowMs - deps.lastSessionCheckMs > SESSION_CHECK_INTERVAL_MS) {
+                        deps.lastSessionCheckMs = nowMs
+                        verifyYtmSession(api, accounts, logger)
+                    }
                 }
-                val browseId = tab?.extras?.get("browseId") ?: "FEmusic_liked_playlists"
                 val root = if (cursor != null) {
                     api.browse(continuation = cursor)
                 } else {
-                    cachedJsonObject(cache, cacheJson, "library:$browseId", TTL_LIBRARY_MS, true) {
+                    cachedJsonObject(cache, cacheJson, "library:$browseId", TTL_LIBRARY_MS, api.isAuthenticated) {
                         api.browse(browseId = browseId)
                     }
                 }
-                val page = parseHomePage(root, isFirstPage = false)
+                val page = parseBrowseFeedPage(root)
                 // Reflect like/save state from the library tabs it came from.
                 val state = when (tab?.id) {
                     "songs" -> mapOf("liked" to "true", "saved" to "true")
@@ -114,7 +183,7 @@ internal fun EchoScope<StandardFeedItem>.ytmLibrary(deps: YtmDeps) {
     }
 }
 
-internal fun EchoScope<StandardFeedItem>.ytmDynamicFeeds(deps: YtmDeps) {
+internal fun EchoScope.ytmDynamicFeeds(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
     val cacheJson = deps.cacheJson
@@ -134,13 +203,37 @@ internal fun EchoScope<StandardFeedItem>.ytmDynamicFeeds(deps: YtmDeps) {
                 val root = if (cursor != null) {
                     api.browse(continuation = cursor)
                 } else {
-                    cachedJsonObject(cache, cacheJson, "feed:$browseId:${params.orEmpty()}", TTL_BROWSE_MS, api.isAuthenticated) {
+                    cachedJsonObject(
+                        cache, cacheJson, "feed:$browseId:${params.orEmpty()}", TTL_BROWSE_MS, api.isAuthenticated,
+                    ) {
                         api.browse(browseId = browseId, params = params)
                     }
                 }
-                parseHomePage(root, isFirstPage = false)
+                parseBrowseFeedPage(root)
             }
         }
     }
 }
+
+/**
+ * Parses a browse response that may be either a single-column feed page (Home, Explore, Charts,
+ * Moods & Genres, New Releases, Artist Discography) or a two-column playlist/track shelf page
+ * (such as "More" on Explore's Trending, Artist's "Top songs" / "Videos", or Liked Songs).
+ */
+internal fun parseBrowseFeedPage(root: JsonObject) =
+    if (isTwoColumnTrackListResponse(root)) {
+        parseListTracks(root).mapItems(FeedItem::Media).copy(
+            buttons = FeedButtons(showPlayAndShuffle = true),
+        )
+    } else {
+        parseHomePage(root, isFirstPage = false)
+    }
+
+internal fun isTwoColumnTrackListResponse(root: JsonObject): Boolean =
+    root.obj("contents")?.containsKey("twoColumnBrowseResultsRenderer") == true ||
+        root.obj("continuationContents")?.containsKey("musicPlaylistShelfContinuation") == true ||
+        root.obj("continuationContents")?.containsKey("musicShelfContinuation") == true ||
+        root.containsKey("onResponseReceivedActions") ||
+        root.containsKey("onResponseReceivedEndpoints")
+
 

@@ -5,7 +5,10 @@ import dev.brahmkshatriya.echo.models.ChoiceOption
 // Locale options for the region/language settings; values pass through to InnerTube's
 // gl/hl context verbatim, so any code YouTube supports is valid here.
 
+internal const val REGION_AUTO = "AUTO"
+
 internal val REGION_OPTIONS = listOf(
+    ChoiceOption(REGION_AUTO, "Automatic (match IP)"),
     ChoiceOption("US", "United States"),
     ChoiceOption("GB", "United Kingdom"),
     ChoiceOption("DE", "Germany"),
