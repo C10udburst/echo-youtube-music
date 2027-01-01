@@ -46,7 +46,6 @@ internal class YtmCompiledNSolver private constructor(
     }
 
     companion object {
-        private val identRegex = Regex("""\b([a-zA-Z_$][a-zA-Z0-9_$]*)\b""")
         private const val PROBE_N = "AbCdEfGh12345678"
         private const val MAX_CLOSURE_FUNCTIONS = 96
 
@@ -220,6 +219,9 @@ internal class YtmCompiledNSolver private constructor(
             entryName: String,
             skipName: String?,
         ): LinkedHashMap<String, String> {
+            // Single O(N) pass over `=function(` avoids scanning a 2.8 MB base.js hundreds of times
+            // inside Wasm for identifiers that are not top-level functions.
+            val fnIndex = indexTopLevelFunctions(js)
             val collected = linkedMapOf<String, String>()
             val queue = ArrayDeque<String>()
             val queued = HashSet<String>()
@@ -229,38 +231,74 @@ internal class YtmCompiledNSolver private constructor(
             while (queue.isNotEmpty() && collected.size < MAX_CLOSURE_FUNCTIONS) {
                 val name = queue.removeFirst()
                 if (name in collected || name in JS_KEYWORDS_AND_BUILTINS || name == skipName) continue
-                val body = extractTopLevelFunction(js, name) ?: continue
+                val start = fnIndex[name] ?: continue
+                val body = extractFunctionAt(js, start, name.length) ?: continue
                 collected[name] = body
-                for (m in identRegex.findAll(body)) {
-                    val id = m.groupValues[1]
-                    if (id.length < 2 || id in queued || id in JS_KEYWORDS_AND_BUILTINS || id == skipName) continue
-                    // Skip property names after `.` (e.g. `g.wb`, `a.length`).
-                    val start = m.range.first
-                    if (start > 0 && body[start - 1] == '.') continue
-                    queued.add(id)
-                    queue.addLast(id)
-                }
+                enqueueBodyIdentifiers(body, fnIndex, queued, queue, skipName)
             }
             return collected
         }
 
-        internal fun extractTopLevelFunction(js: String, name: String): String? {
-            val needle = "$name=function("
+        private fun indexTopLevelFunctions(js: String): HashMap<String, Int> {
+            val map = HashMap<String, Int>(4096)
+            val needle = "=function("
             var search = 0
-            while (search < js.length) {
+            val len = js.length
+            while (search < len) {
                 val hit = js.indexOf(needle, search)
                 if (hit < 0) break
                 search = hit + needle.length
-                if (!isStatementBoundaryBefore(js, hit)) continue
-                val closeParen = js.indexOf(')', hit + needle.length)
-                if (closeParen < 0 || closeParen - hit > 256) continue
-                var braceStart = closeParen + 1
-                while (braceStart < js.length && js[braceStart].isWhitespace()) braceStart++
-                if (braceStart >= js.length || js[braceStart] != '{') continue
-                val endIdx = findMatchingBrace(js, braceStart) ?: continue
-                return js.substring(hit, endIdx + 1)
+                var nameStart = hit - 1
+                while (nameStart >= 0 && isJsIdentChar(js[nameStart])) nameStart--
+                nameStart++
+                if (nameStart >= hit) continue
+                if (!isStatementBoundaryBefore(js, nameStart)) continue
+                val name = js.substring(nameStart, hit)
+                if (name.length >= 2 && name !in map) {
+                    map[name] = nameStart
+                }
             }
-            return null
+            return map
+        }
+
+        private fun enqueueBodyIdentifiers(
+            body: String,
+            fnIndex: Map<String, Int>,
+            queued: MutableSet<String>,
+            queue: ArrayDeque<String>,
+            skipName: String?,
+        ) {
+            val len = body.length
+            var i = 0
+            while (i < len) {
+                val ch = body[i]
+                if (!isJsIdentStart(ch)) {
+                    i++
+                    continue
+                }
+                val start = i
+                i++
+                while (i < len && isJsIdentChar(body[i])) i++
+                if (i - start < 2) continue
+                if (start > 0 && body[start - 1] == '.') continue
+                val id = body.substring(start, i)
+                if (id == skipName || id in queued || id in JS_KEYWORDS_AND_BUILTINS) continue
+                if (id in fnIndex) {
+                    queued.add(id)
+                    queue.addLast(id)
+                }
+            }
+        }
+
+        private fun extractFunctionAt(js: String, start: Int, nameLen: Int): String? {
+            val paramsStart = start + nameLen + 10 // length of "=function("
+            val closeParen = js.indexOf(')', paramsStart)
+            if (closeParen < 0 || closeParen - start > 256) return null
+            var braceStart = closeParen + 1
+            while (braceStart < js.length && js[braceStart].isWhitespace()) braceStart++
+            if (braceStart >= js.length || js[braceStart] != '{') return null
+            val endIdx = findMatchingBrace(js, braceStart) ?: return null
+            return js.substring(start, endIdx + 1)
         }
 
         private fun isStatementBoundaryBefore(js: String, pos: Int): Boolean {
@@ -280,6 +318,9 @@ internal class YtmCompiledNSolver private constructor(
             }
             return false
         }
+
+        private fun isJsIdentStart(c: Char): Boolean =
+            c.isLetter() || c == '_' || c == '$'
 
         private fun isJsIdentChar(c: Char): Boolean =
             c.isLetterOrDigit() || c == '_' || c == '$'

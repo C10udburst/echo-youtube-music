@@ -161,7 +161,7 @@ internal class InnerTubeClient(
     private var webJsUrl: String? = null
     private var webSignatureTimestamp: Int? = null
     private var cachedCipher: YtmPlayerCipher? = null
-    private var verifiedCipherJsUrl: String? = null
+    private var forceProbeNext: Boolean = false
 
     /** Restores the last cached `music.youtube.com` clientVersion + `base.js` URL on startup. */
     internal suspend fun restoreCachedWebConfig() {
@@ -360,14 +360,21 @@ internal class InnerTubeClient(
     }
 
     private suspend fun loadOrFetchPlayerCipher(url: String): YtmPlayerCipher? {
+        val totalStart = nowEpochMs()
         val cacheKey = "cipher:v1:${Sha1.hex(url)}"
         cache?.get(cacheKey, TTL_CIPHER_MS)?.let { raw ->
+            val parseStart = nowEpochMs()
             decodePlayerCipherCache(raw, json)?.takeIf { it.jsUrl == url }?.let { restored ->
                 webSignatureTimestamp = restored.signatureTimestamp
                 cachedCipher = restored
+                logger?.info(
+                    "YTM cipher: source=disk restoreMs=${nowEpochMs() - parseStart} " +
+                        "totalMs=${nowEpochMs() - totalStart} nLocal=${restored.nSolver != null}",
+                )
                 return restored
             }
         }
+        val fetchStart = nowEpochMs()
         val js = try {
             val response = http.get(url) {
                 header("User-Agent", YtmClients.USER_AGENT_WEB)
@@ -381,11 +388,18 @@ internal class InnerTubeClient(
         } catch (_: Exception) {
             return null
         }
+        val fetchMs = nowEpochMs() - fetchStart
+        val parseStart = nowEpochMs()
         extractSignatureTimestamp(js)?.let { webSignatureTimestamp = it }
         return parsePlayerCipher(url, js)?.also { parsed ->
+            val parseMs = nowEpochMs() - parseStart
             webSignatureTimestamp = parsed.signatureTimestamp
             cachedCipher = parsed
             cache?.put(cacheKey, encodePlayerCipherCache(parsed, json))
+            logger?.info(
+                "YTM cipher: source=net bytes=${js.length} fetchMs=$fetchMs parseMs=$parseMs " +
+                    "totalMs=${nowEpochMs() - totalStart} nLocal=${parsed.nSolver != null}",
+            )
         }
     }
 
@@ -456,7 +470,7 @@ internal class InnerTubeClient(
         val cfg = parseWebConfig(html)
         cfg.clientVersion?.let { webClientVersion = it }
         val freshVisitor = cfg.visitorData ?: return null
-        verifiedCipherJsUrl = null
+        forceProbeNext = true
         visitorData = freshVisitor
         visitorDataObserver?.invoke(freshVisitor)
         return freshVisitor
@@ -730,6 +744,7 @@ internal class InnerTubeClient(
             for (base in YtmClients.PREMIUM_AUTH_CLIENTS) {
                 val profile = resolveProfile(base)
                 val requestCpn = generateCpn()
+                val playerStartMs = nowEpochMs()
                 val pair = try {
                     player(videoId, profile, cpn = requestCpn, signatureTimestamp = sts)
                 } catch (e: CancellationException) {
@@ -737,6 +752,7 @@ internal class InnerTubeClient(
                 } catch (_: Exception) {
                     continue
                 }
+                val playerMs = nowEpochMs() - playerStartMs
                 val status = pair.first
                 val root = pair.second
                 val playability = YtmPlayabilityMapper.evaluate(root)
@@ -745,7 +761,7 @@ internal class InnerTubeClient(
                 val hasHqRaw = status in 200..299 && playability.isOk && hasHighQualityRawAudio(root)
                 logger?.info(
                     "YTM premium probe [${profile.clientName}]: status=$status ok=${playability.isOk} " +
-                        "itags=$rawItags hq=$hasHqRaw sts=$sts",
+                        "itags=$rawItags hq=$hasHqRaw sts=$sts playerMs=$playerMs",
                 )
                 if (status !in 200..299 || !playability.isOk) continue
                 val resolvedCpn = root.str("cpn")?.takeIf { it.isNotBlank() } ?: requestCpn
@@ -761,19 +777,16 @@ internal class InnerTubeClient(
                 val video = extractVideoFormats(root, profile.userAgent, cipher)
                 val hls = extractHlsFormats(root, profile.userAgent)
                 var top = audio.firstOrNull()
-                val cipherJsUrl = cipher?.takeIf { it.nSolver != null }?.jsUrl
-                val hasLocalSolver = cipherJsUrl != null
-                val alreadyVerified = cipherJsUrl != null && verifiedCipherJsUrl == cipherJsUrl
-                var usedWebViewFallback = false
+                val hasLocalSolver = cipher?.nSolver != null
+                val skipProbe = hasLocalSolver && !forceProbeNext
                 var probeStatus = when {
                     top == null || !hasHighQualityAudio(audio) -> 0
-                    alreadyVerified -> 206
+                    skipProbe -> 206
                     else -> probeAudioUrlStatus(top.url, profile.userAgent, profile.baseUrl)
                 }
-                // If local pure-Kotlin n-solving unexpectedly returned 403 on first probe, fall back
-                // once to hidden WebView so Premium playback still succeeds on a changed base.js.
-                if (probeStatus == 403 && hasLocalSolver && !alreadyVerified) {
-                    usedWebViewFallback = true
+                // If a probed local solve unexpectedly returned 403, fall back once to hidden
+                // WebView so Premium playback still succeeds on a changed base.js.
+                if (probeStatus == 403 && hasLocalSolver && !skipProbe) {
                     solvedByIndex = solveAudioFormatUrls(root, cipher, forceWebView = true)
                     audio = extractAudioFormats(root, profile.userAgent, cipher, solvedByIndex)
                     top = audio.firstOrNull()
@@ -785,12 +798,12 @@ internal class InnerTubeClient(
                 }
                 logger?.info(
                     "YTM premium solve [${profile.clientName}]: solved=${solvedByIndex.size}/${rawAudio.size} " +
-                        "nLocal=$hasLocalSolver verified=$alreadyVerified solveMs=$solveElapsedMs " +
+                        "nLocal=$hasLocalSolver skipProbe=$skipProbe solveMs=$solveElapsedMs " +
                         "topItag=${top?.itag} topKbps=${(top?.bitrate ?: 0) / 1000} probe=$probeStatus",
                 )
                 if (probeStatus == 206 || probeStatus == 200) {
-                    if (cipherJsUrl != null && !alreadyVerified && !usedWebViewFallback) {
-                        verifiedCipherJsUrl = cipherJsUrl
+                    if (!skipProbe && hasLocalSolver) {
+                        forceProbeNext = false
                     }
                     updatePremiumStatus(true)
                     val expiresAtMs = parseStreamExpiryMs(root)?.let { nowMs + it }
@@ -1031,7 +1044,7 @@ internal class InnerTubeClient(
         streamableId: String,
         skipPremiumAuth: Boolean = false,
     ): YtmStreamUrl {
-        if (skipPremiumAuth) verifiedCipherJsUrl = null
+        if (skipPremiumAuth) forceProbeNext = true
         val resolved = resolveMediaFormats(videoId, skipPremiumAuth = skipPremiumAuth)
         if (streamableId.startsWith("v_itag_")) {
             val itag = streamableId.removePrefix("v_itag_").toIntOrNull()
