@@ -207,36 +207,38 @@ internal suspend fun resolveMediaFormatsCached(
     ttlMillis: Long,
 ): YtmResolvedMedia {
     val key = "player:v4:${Sha1.hex("$videoId|${api.isAuthenticated}|${api.hl}")}"
-    cache.get(key, ttlMillis)?.let { raw ->
-        val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
-        val playerRoot = root?.obj("playerRoot")
-        if (playerRoot != null) {
-            val userAgent = root.str("userAgent") ?: YtmClients.VISIONOS.userAgent
-            val cachedAudio = parseCachedAudioFormats(root, userAgent)
-                .ifEmpty { extractAudioFormats(playerRoot, userAgent) }
-            return YtmResolvedMedia(
-                playerRoot = playerRoot,
-                audioFormats = cachedAudio,
-                videoFormats = extractVideoFormats(playerRoot, userAgent),
-                hlsFormats = parseCachedHlsFormats(root, userAgent),
-                clientName = root.str("clientName") ?: "UNKNOWN",
-                resolvedAtMs = root.lng("resolvedAtMs") ?: nowEpochMs(),
-                expiresAtMs = root.lng("expiresAtMs"),
-                cipheredFormatCount = root.int("cipheredFormatCount") ?: 0,
-                cpn = root.str("cpn"),
-                trackingRoot = root.obj("trackingRoot"),
-            )
+    return api.coalescePlayer(key) {
+        cache.get(key, ttlMillis)?.let { raw ->
+            val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            val playerRoot = root?.obj("playerRoot")
+            if (playerRoot != null) {
+                val userAgent = root.str("userAgent") ?: YtmClients.VISIONOS.userAgent
+                val cachedAudio = parseCachedAudioFormats(root, userAgent)
+                    .ifEmpty { extractAudioFormats(playerRoot, userAgent) }
+                return@coalescePlayer YtmResolvedMedia(
+                    playerRoot = playerRoot,
+                    audioFormats = cachedAudio,
+                    videoFormats = extractVideoFormats(playerRoot, userAgent),
+                    hlsFormats = parseCachedHlsFormats(root, userAgent),
+                    clientName = root.str("clientName") ?: "UNKNOWN",
+                    resolvedAtMs = root.lng("resolvedAtMs") ?: nowEpochMs(),
+                    expiresAtMs = root.lng("expiresAtMs"),
+                    cipheredFormatCount = root.int("cipheredFormatCount") ?: 0,
+                    cpn = root.str("cpn"),
+                    trackingRoot = root.obj("trackingRoot"),
+                )
+            }
         }
+        val resolved = api.resolveMediaFormats(videoId)
+        if (resolved.hasPlayableStreams) {
+            val envelope = buildPlayerCacheEnvelope(
+                resolved = resolved,
+                userAgent = (api.lastPlayerProfile ?: YtmClients.VISIONOS).userAgent,
+            )
+            cache.put(key, json.encodeToString(JsonObject.serializer(), envelope))
+        }
+        resolved
     }
-    val resolved = api.resolveMediaFormats(videoId)
-    if (resolved.hasPlayableStreams) {
-        val envelope = buildPlayerCacheEnvelope(
-            resolved = resolved,
-            userAgent = (api.lastPlayerProfile ?: YtmClients.VISIONOS).userAgent,
-        )
-        cache.put(key, json.encodeToString(JsonObject.serializer(), envelope))
-    }
-    return resolved
 }
 
 private fun buildPlayerCacheEnvelope(resolved: YtmResolvedMedia, userAgent: String): JsonObject =
@@ -355,10 +357,12 @@ internal suspend fun fetchWatchNextCached(
     cache: YtmResponseCache,
     json: Json,
     videoId: String,
-): JsonObject = cachedJsonObject(
-    cache, json, "next:$videoId", TTL_BROWSE_MS, api.isAuthenticated,
-) {
-    api.next(videoId = videoId, playlistId = "RDAMVM$videoId")
+): JsonObject = api.coalesceWatchNext("next:$videoId:${api.isAuthenticated}") {
+    cachedJsonObject(
+        cache, json, "next:$videoId", TTL_BROWSE_MS, api.isAuthenticated,
+    ) {
+        api.next(videoId = videoId, playlistId = "RDAMVM$videoId")
+    }
 }
 
 /**

@@ -1,5 +1,15 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
+internal data class YtmNSolverSnapshot(
+    val tableName: String?,
+    val tableValues: List<String>,
+    val guardVars: List<String>,
+    val entryName: String,
+    val programSrc: String,
+    val argA: Int?,
+    val argB: Int?,
+)
+
 /**
  * Compiled, reusable pure-Kotlin solver for YouTube's `base.js` `n`-challenge.
  *
@@ -12,6 +22,7 @@ internal class YtmCompiledNSolver private constructor(
     private val entryFn: JsVal,
     private val argA: Int?,
     private val argB: Int?,
+    val snapshot: YtmNSolverSnapshot,
 ) {
     /** Transforms a raw `n` parameter into the accepted token, or returns `null` on failure. */
     fun transform(n: String): String? {
@@ -56,6 +67,33 @@ internal class YtmCompiledNSolver private constructor(
         fun compile(js: String, preExtractedTable: YtmBaseJsStringTable? = null): YtmCompiledNSolver? =
             compileTableXor(js, preExtractedTable) ?: compileClassic(js)
 
+        /**
+         * Rehydrates a previously extracted ~12 KB [YtmNSolverSnapshot] directly into a [JsVm]
+         * without re-downloading `base.js` or re-probing `a in 0..255`.
+         */
+        fun restore(snapshot: YtmNSolverSnapshot): YtmCompiledNSolver? {
+            val jsVm = buildVm(snapshot.tableName, snapshot.tableValues, snapshot.guardVars)
+            if (!loadProgram(jsVm, snapshot.programSrc)) return null
+            val fn = runCatching { jsVm.globalEnv.get(snapshot.entryName) }.getOrNull() ?: return null
+            return YtmCompiledNSolver(jsVm, fn, snapshot.argA, snapshot.argB, snapshot)
+        }
+
+        private fun buildVm(
+            tableName: String?,
+            tableValues: List<String>,
+            guardVars: Collection<String>,
+        ): JsVm {
+            val jsVm = JsVm()
+            if (!tableName.isNullOrBlank()) {
+                jsVm.globalEnv.declareVar(tableName, JsArr(tableValues.mapTo(mutableListOf()) { JsStr(it) }))
+            }
+            jsVm.globalEnv.declareVar("g", JsObj())
+            for (gv in guardVars) {
+                jsVm.globalEnv.declareVar(gv, JsNum(1.0))
+            }
+            return jsVm
+        }
+
         private fun compileTableXor(
             js: String,
             preExtractedTable: YtmBaseJsStringTable?,
@@ -93,15 +131,11 @@ internal class YtmCompiledNSolver private constructor(
 
             // Define anti-tamper `typeof Sentinel === z[...]` guards so the VM executes the body.
             val guardRegex = Regex("""typeof\s+([a-zA-Z0-9_$]+)\s*===\s*$escTbl\[""")
-            val guardVars = guardRegex.findAll(entryBody).map { it.groupValues[1] }.toSet()
+            val guardVars = guardRegex.findAll(entryBody).map { it.groupValues[1] }.distinct().toList()
+            val programSrc = buildProgramSource(collected)
 
-            val jsVm = JsVm()
-            jsVm.globalEnv.declareVar(table.name, JsArr(table.values.mapTo(mutableListOf()) { JsStr(it) }))
-            jsVm.globalEnv.declareVar("g", JsObj())
-            for (gv in guardVars) {
-                jsVm.globalEnv.declareVar(gv, JsNum(1.0))
-            }
-            if (!loadCollectedFunctions(jsVm, collected)) return null
+            val jsVm = buildVm(table.name, table.values, guardVars)
+            if (!loadProgram(jsVm, programSrc)) return null
 
             val fn = runCatching { jsVm.globalEnv.get(entryName) }.getOrNull() ?: return null
             val dateCtor = jsVm.globalEnv.get("Date")
@@ -119,7 +153,16 @@ internal class YtmCompiledNSolver private constructor(
                 }
                 val s = (probe as? JsStr)?.value
                 if (!s.isNullOrBlank() && s != PROBE_N && !s.startsWith("enhanced_except")) {
-                    return YtmCompiledNSolver(jsVm, fn, a, b)
+                    val snapshot = YtmNSolverSnapshot(
+                        tableName = table.name,
+                        tableValues = table.values,
+                        guardVars = guardVars,
+                        entryName = entryName,
+                        programSrc = programSrc,
+                        argA = a,
+                        argB = b,
+                    )
+                    return YtmCompiledNSolver(jsVm, fn, a, b, snapshot)
                 }
             }
             return null
@@ -138,30 +181,38 @@ internal class YtmCompiledNSolver private constructor(
             val collected = collectFunctionClosure(js, entryName, skipName = null)
             if (entryName !in collected) return null
 
-            val jsVm = JsVm()
-            jsVm.globalEnv.declareVar("g", JsObj())
-            if (!loadCollectedFunctions(jsVm, collected)) return null
+            val programSrc = buildProgramSource(collected)
+            val jsVm = buildVm(tableName = null, tableValues = emptyList(), guardVars = emptyList())
+            if (!loadProgram(jsVm, programSrc)) return null
             val fn = runCatching { jsVm.globalEnv.get(entryName) }.getOrNull() ?: return null
-            val solver = YtmCompiledNSolver(jsVm, fn, argA = null, argB = null)
+            val snapshot = YtmNSolverSnapshot(
+                tableName = null,
+                tableValues = emptyList(),
+                guardVars = emptyList(),
+                entryName = entryName,
+                programSrc = programSrc,
+                argA = null,
+                argB = null,
+            )
+            val solver = YtmCompiledNSolver(jsVm, fn, argA = null, argB = null, snapshot = snapshot)
             return if (solver.transform(PROBE_N) != null) solver else null
         }
 
-        private fun loadCollectedFunctions(jsVm: JsVm, collected: Map<String, String>): Boolean {
-            val programSrc = buildString {
-                for (body in collected.values) {
-                    append("var ")
-                    append(body)
-                    append(";\n")
-                }
+        private fun buildProgramSource(collected: Map<String, String>): String = buildString {
+            for (body in collected.values) {
+                append("var ")
+                append(body)
+                append(";\n")
             }
-            return try {
-                val stmts = JsParser(programSrc).parseProgram()
-                jsVm.resetSteps()
-                jsVm.execute(stmts)
-                true
-            } catch (_: Exception) {
-                false
-            }
+        }
+
+        private fun loadProgram(jsVm: JsVm, programSrc: String): Boolean = try {
+            val stmts = JsParser(programSrc).parseProgram()
+            jsVm.resetSteps()
+            jsVm.execute(stmts)
+            true
+        } catch (_: Exception) {
+            false
         }
 
         private fun collectFunctionClosure(

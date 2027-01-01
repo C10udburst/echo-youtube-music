@@ -2,6 +2,14 @@ package dev.brahmkshatriya.echo.extension.ytm
 
 import io.ktor.http.decodeURLQueryComponent
 import io.ktor.http.encodeURLParameter
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 
 internal enum class SigOp {
     Reverse,
@@ -381,4 +389,73 @@ internal fun decipherSignatureCipher(cipherQuery: String, steps: List<SigStep>):
     val deciphered = decipherSignature(parsed.s, steps)
     val sep = if ('?' in parsed.url) '&' else '?'
     return "${parsed.url}$sep${parsed.sp.encodeURLParameter()}=${deciphered.encodeURLParameter()}"
+}
+
+/**
+ * Serializes a [YtmPlayerCipher] (including its ~12 KB extracted `n`-challenge snapshot) so
+ * subsequent app launches restore the local solver in ~15 ms without re-downloading `base.js`.
+ */
+internal fun encodePlayerCipherCache(cipher: YtmPlayerCipher, json: Json): String {
+    val obj = buildJsonObject {
+        put("jsUrl", cipher.jsUrl)
+        put("sts", cipher.signatureTimestamp)
+        put("steps", buildJsonArray {
+            for (step in cipher.steps) {
+                add(
+                    buildJsonObject {
+                        put("op", step.op.name)
+                        put("arg", step.arg)
+                    },
+                )
+            }
+        })
+        cipher.nSolver?.snapshot?.let { snap ->
+            put("nSnapshot", buildJsonObject {
+                snap.tableName?.let { put("tableName", it) }
+                put("tableValues", buildJsonArray { snap.tableValues.forEach { add(JsonPrimitive(it)) } })
+                put("guardVars", buildJsonArray { snap.guardVars.forEach { add(JsonPrimitive(it)) } })
+                put("entryName", snap.entryName)
+                put("programSrc", snap.programSrc)
+                snap.argA?.let { put("argA", it) }
+                snap.argB?.let { put("argB", it) }
+            })
+        }
+    }
+    return json.encodeToString(JsonObject.serializer(), obj)
+}
+
+internal fun decodePlayerCipherCache(raw: String, json: Json): YtmPlayerCipher? {
+    val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
+    val jsUrl = obj.str("jsUrl")?.takeIf { it.isNotBlank() } ?: return null
+    val sts = obj.int("sts") ?: return null
+    val steps = obj.arr("steps")?.mapNotNull { el ->
+        val sObj = el.asObj() ?: return@mapNotNull null
+        val opName = sObj.str("op") ?: return@mapNotNull null
+        val op = SigOp.entries.firstOrNull { it.name == opName } ?: return@mapNotNull null
+        SigStep(op, sObj.int("arg") ?: 0)
+    }.orEmpty()
+    val nSolver = obj.obj("nSnapshot")?.let { snapObj ->
+        val entryName = snapObj.str("entryName")?.takeIf { it.isNotBlank() } ?: return@let null
+        val programSrc = snapObj.str("programSrc")?.takeIf { it.isNotBlank() } ?: return@let null
+        val tableValues = snapObj.arr("tableValues")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        val guardVars = snapObj.arr("guardVars")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        YtmCompiledNSolver.restore(
+            YtmNSolverSnapshot(
+                tableName = snapObj.str("tableName"),
+                tableValues = tableValues,
+                guardVars = guardVars,
+                entryName = entryName,
+                programSrc = programSrc,
+                argA = snapObj.int("argA"),
+                argB = snapObj.int("argB"),
+            ),
+        )
+    }
+    if (steps.isEmpty() && nSolver == null) return null
+    return YtmPlayerCipher(
+        jsUrl = jsUrl,
+        signatureTimestamp = sts,
+        steps = steps,
+        nSolver = nSolver,
+    )
 }

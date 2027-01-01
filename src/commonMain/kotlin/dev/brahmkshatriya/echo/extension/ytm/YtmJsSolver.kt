@@ -209,12 +209,17 @@ internal class YtmJsSolver(
         jsUrl: String,
         inputs: List<YtmCipherInput>,
         cipher: YtmPlayerCipher?,
+        forceWebView: Boolean = false,
     ): List<String?> {
         if (inputs.isEmpty()) return emptyList()
         ensureJsUrl(jsUrl)
 
-        val localAttempt = inputs.map { trySolveLocally(it, cipher) }
-        if (localAttempt.all { it != null }) {
+        val localAttempt = if (forceWebView) {
+            List(inputs.size) { null }
+        } else {
+            inputs.map { trySolveLocally(it, cipher) }
+        }
+        if (!forceWebView && localAttempt.all { it != null }) {
             return localAttempt
         }
 

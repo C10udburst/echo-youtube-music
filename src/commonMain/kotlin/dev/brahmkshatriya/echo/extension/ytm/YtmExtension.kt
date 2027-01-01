@@ -27,8 +27,8 @@ internal class YtmDeps(
 val ytmExtension = extension {
     // Capture services up front: @DslMarker scopes inside auth {} hide outer EchoScope members.
     val logger = log
-    val api = InnerTubeClient(http, webView = webView, logger = logger)
     val cache = YtmResponseCache(storage)
+    val api = InnerTubeClient(http, webView = webView, logger = logger, cache = cache)
     val suggestionPrefs = YtmSuggestionPrefs(storage)
     val cacheJson = Json { ignoreUnknownKeys = true }
     // Region (gl) and language (hl) feed InnerTubeClient.buildContext on every request.
@@ -103,6 +103,7 @@ val ytmExtension = extension {
         if (!savedVisitor.isNullOrBlank()) {
             api.visitorData = savedVisitor
         }
+        api.restoreCachedWebConfig()
         api.visitorDataObserver = { value ->
             if (runCatching {
                     storage.writeText(EchoStorage.StorageArea.Persistent, "ytm_visitor_data", value)

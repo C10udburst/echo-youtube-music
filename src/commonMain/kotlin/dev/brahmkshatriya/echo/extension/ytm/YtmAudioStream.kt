@@ -139,6 +139,7 @@ internal class YtmChunkedAudioStream(
         private var buffer: ByteArray = ByteArray(0)
         private var bufferPos: Int = 0
         private var bufferEnd: Int = 0
+        private var chunksFetched: Int = 0
         private var closed: Boolean = false
 
         override suspend fun read(maxBytes: Int): ByteArray? {
@@ -179,7 +180,12 @@ internal class YtmChunkedAudioStream(
             val total = knownContentLength
             if (total != null && currentOffset >= total) return false
 
-            val desired = rem?.let { minOf(it, windowSizeBytes.toLong()) } ?: windowSizeBytes.toLong()
+            val chunkWindow = if (chunksFetched == 0) {
+                minOf(windowSizeBytes, INITIAL_WINDOW_BYTES)
+            } else {
+                windowSizeBytes
+            }
+            val desired = rem?.let { minOf(it, chunkWindow.toLong()) } ?: chunkWindow.toLong()
             var rangeEnd = currentOffset + desired - 1L
             if (total != null) {
                 rangeEnd = minOf(rangeEnd, total - 1L)
@@ -219,6 +225,7 @@ internal class YtmChunkedAudioStream(
                         buffer = bytes
                         bufferPos = 0
                         bufferEnd = clampedEnd
+                        chunksFetched++
                         return bufferPos < bufferEnd
                     }
                     200 -> {
@@ -231,6 +238,7 @@ internal class YtmChunkedAudioStream(
                         buffer = bytes
                         bufferPos = start
                         bufferEnd = start + count
+                        chunksFetched++
                         return bufferPos < bufferEnd
                     }
                     416 -> return false
@@ -275,6 +283,7 @@ internal class YtmChunkedAudioStream(
     }
 
     companion object {
+        const val INITIAL_WINDOW_BYTES: Int = 64 * 1024
         const val DEFAULT_WINDOW_BYTES: Int = 512 * 1024
         private const val MAX_NETWORK_RETRIES: Int = 1
         private const val MAX_REFRESH_RETRIES: Int = 3
