@@ -1,42 +1,12 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
-import dev.brahmkshatriya.echo.Extension
-import dev.brahmkshatriya.echo.dsl.EchoCredentials
-import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.dsl.EchoScope
-import dev.brahmkshatriya.echo.dsl.EchoStorage
-import dev.brahmkshatriya.echo.dsl.extension
-import dev.brahmkshatriya.echo.models.Account
-import dev.brahmkshatriya.echo.models.AuthResult
-import dev.brahmkshatriya.echo.models.ChoiceOption
-import dev.brahmkshatriya.echo.models.DeepLinkTarget
-import dev.brahmkshatriya.echo.models.EchoError
-import dev.brahmkshatriya.echo.models.FormField
-import dev.brahmkshatriya.echo.models.Lyrics
+import dev.brahmkshatriya.echo.models.FeedItem
 import dev.brahmkshatriya.echo.models.QuickSearchItem
-import dev.brahmkshatriya.echo.models.StandardFeedItem
-import dev.brahmkshatriya.echo.models.StreamMedia
-import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Tab
-import dev.brahmkshatriya.echo.models.WebProfile
-import dev.brahmkshatriya.echo.models.album
-import dev.brahmkshatriya.echo.models.artist
-import dev.brahmkshatriya.echo.models.asException
-import dev.brahmkshatriya.echo.models.playlist
-import dev.brahmkshatriya.echo.models.radio
 import dev.brahmkshatriya.echo.models.toFeedPage
-import dev.brahmkshatriya.echo.models.toStreamMedia
-import dev.brahmkshatriya.echo.models.track
-import kotlin.time.Clock
-import kotlin.time.ExperimentalTime
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
 
-internal fun EchoScope<StandardFeedItem>.ytmSearch(deps: YtmDeps) {
+internal fun EchoScope.ytmSearch(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
     val cacheJson = deps.cacheJson
@@ -65,14 +35,17 @@ internal fun EchoScope<StandardFeedItem>.ytmSearch(deps: YtmDeps) {
                 Tab("videos", "Videos", mapOf("params" to YtmSearchParams.VIDEOS)),
                 Tab("albums", "Albums", mapOf("params" to YtmSearchParams.ALBUMS)),
                 Tab("artists", "Artists", mapOf("params" to YtmSearchParams.ARTISTS)),
-                Tab("playlists", "Playlists", mapOf("params" to YtmSearchParams.PLAYLISTS)),
+                Tab("featured_playlists", "Featured playlists", mapOf("params" to YtmSearchParams.FEATURED_PLAYLISTS)),
+                Tab("community_playlists", "Community playlists", mapOf("params" to YtmSearchParams.COMMUNITY_PLAYLISTS)),
+                Tab("podcasts", "Podcasts", mapOf("params" to YtmSearchParams.PODCASTS)),
+                Tab("episodes", "Episodes", mapOf("params" to YtmSearchParams.EPISODES)),
             )
             page { tab, cursor ->
                 val queryText = query.trim()
                 if (cursor == null && queryText.isEmpty()) {
                     // InnerTube answers a query-less search with HTTP 400; an empty box is
                     // "nothing searched yet", so report no results without asking.
-                    return@page emptyList<StandardFeedItem>().toFeedPage()
+                    return@page emptyList<FeedItem>().toFeedPage()
                 }
                 val root = if (cursor != null) {
                     // Continuation pages name no query; keep them anonymous.
@@ -90,11 +63,13 @@ internal fun EchoScope<StandardFeedItem>.ytmSearch(deps: YtmDeps) {
     }
 }
 
-
 internal object YtmSearchParams {
     const val SONGS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
     const val VIDEOS = "EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D"
     const val ALBUMS = "EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D"
     const val ARTISTS = "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D"
-    const val PLAYLISTS = "EgWKAQIoAWoKEAkQChAFEAMQBA%3D%3D"
+    const val FEATURED_PLAYLISTS = "EgeKAQQoADgBahIQBRAOEAMQCRAKEAQQFRAQEBE%3D"
+    const val COMMUNITY_PLAYLISTS = "EgeKAQQoAEABahIQBRAOEAMQCRAKEAQQFRAQEBE%3D"
+    const val PODCASTS = "EgWKAQJQAWoSEAUQDhADEAkQChAEEBUQEBAR"
+    const val EPISODES = "EgWKAQJIAWoSEAUQDhADEAkQChAEEBUQEBAR"
 }

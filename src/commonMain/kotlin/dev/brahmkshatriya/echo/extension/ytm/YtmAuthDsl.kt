@@ -1,56 +1,74 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
-import dev.brahmkshatriya.echo.Extension
-import dev.brahmkshatriya.echo.dsl.EchoCredentials
-import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.dsl.EchoScope
-import dev.brahmkshatriya.echo.dsl.EchoStorage
-import dev.brahmkshatriya.echo.dsl.extension
 import dev.brahmkshatriya.echo.models.Account
 import dev.brahmkshatriya.echo.models.AuthResult
-import dev.brahmkshatriya.echo.models.ChoiceOption
-import dev.brahmkshatriya.echo.models.DeepLinkTarget
 import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.FormField
-import dev.brahmkshatriya.echo.models.Lyrics
-import dev.brahmkshatriya.echo.models.QuickSearchItem
-import dev.brahmkshatriya.echo.models.StandardFeedItem
-import dev.brahmkshatriya.echo.models.StreamMedia
-import dev.brahmkshatriya.echo.models.Streamable
-import dev.brahmkshatriya.echo.models.Tab
 import dev.brahmkshatriya.echo.models.WebProfile
-import dev.brahmkshatriya.echo.models.album
-import dev.brahmkshatriya.echo.models.artist
 import dev.brahmkshatriya.echo.models.asException
-import dev.brahmkshatriya.echo.models.playlist
-import dev.brahmkshatriya.echo.models.radio
-import dev.brahmkshatriya.echo.models.toFeedPage
-import dev.brahmkshatriya.echo.models.toStreamMedia
-import dev.brahmkshatriya.echo.models.track
-import kotlin.time.Clock
-import kotlin.time.ExperimentalTime
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
+import kotlinx.coroutines.CancellationException
 
-internal fun EchoScope<StandardFeedItem>.ytmAuth(deps: YtmDeps) {
+internal fun EchoScope.ytmAuth(deps: YtmDeps) {
     val api = deps.api
-    val creds = deps.credentials
+    val accounts = deps.accounts
     val logger = deps.logger
 
+    suspend fun resolveLoggedInAccount(): Account {
+        val menu = try {
+            api.accountMenu()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        val resolvedPremium = api.isPremium ?: menu?.let(::parseAccountMenuPremium)
+        if (resolvedPremium != null) {
+            api.updatePremiumStatus(resolvedPremium, notify = false)
+        }
+        val parsed = menu?.let { parseAccountMenu(it, isPremium = resolvedPremium) }
+        if (parsed != null) return parsed
+        val extras = buildMap {
+            resolvedPremium?.let { put("is_premium", it.toString()) }
+        }
+        return Account(
+            id = "ytm_user",
+            name = "YouTube Music",
+            subtitle = formatAccountSubtitle(null, resolvedPremium),
+            extras = extras,
+        )
+    }
+
     auth {
-        onAccountChanged { account ->
+        onAccountChanged { account, secrets ->
+            deps.pendingHomeRoot = null
+            deps.lastSessionCheckMs = 0L
             if (account == null) {
                 api.cookie = null
-                if (runCatching { creds.remove("ytm_cookie") }.isFailure) {
-                    logger.warn("Failed to remove saved YouTube Music cookie")
-                }
             } else {
-                val saved = runCatching { creds.get("ytm_cookie") }.getOrNull()
-                if (!saved.isNullOrBlank()) api.cookie = saved
+                val saved = secrets["ytm_cookie"]?.takeIf { it.isNotBlank() }
+                val prevDelegated = api.delegatedSessionId
+                val prevAuthUser = api.authUser
+                val sameCookie = saved == api.cookie
+                api.cookie = saved
+                val nextDelegated = secrets["ytm_delegated_session_id"]?.takeIf { it.isNotBlank() }
+                val nextAuthUser = secrets["ytm_auth_user"]?.takeIf { it.isNotBlank() } ?: "0"
+                if (nextDelegated != null) api.delegatedSessionId = nextDelegated
+                if (nextAuthUser != "0") api.authUser = nextAuthUser
+                if (sameCookie && (api.delegatedSessionId != prevDelegated || api.authUser != prevAuthUser)) {
+                    api.resetSessionBootstrap()
+                }
+                if (api.isAuthenticated) {
+                    val knownPremium = api.isPremium
+                    if (knownPremium != null) {
+                        syncAccountSubscriptionStatus(
+                            accounts, logger, knownPremium, expectedAccountId = account.id,
+                        )
+                    } else {
+                        refreshAccountSubscriptionStatus(api, accounts, logger, currentAccount = account)
+                    }
+                    deps.lastSessionCheckMs = nowEpochMs()
+                }
             }
         }
 
@@ -91,13 +109,18 @@ internal fun EchoScope<StandardFeedItem>.ytmAuth(deps: YtmDeps) {
                         "Missing SAPISID cookie; finish signing in to music.youtube.com",
                     )
                 }
-                if (runCatching { creds.put("ytm_cookie", cookieHeader) }.isFailure) {
-                    logger.warn("Failed to persist YouTube Music cookie")
+                // Bootstrap ytcfg immediately with the new cookie to pick up Brand Account
+                // DELEGATED_SESSION_ID (X-Goog-PageId), SESSION_INDEX (X-Goog-AuthUser), and
+                // IS_SUBSCRIBER (YouTube Premium tier). Suppress observer notification so an
+                // existing active account is never mutated while adding a new account.
+                api.bootstrapWebConfig(force = true, notifyPremium = false)
+                val account = resolveLoggedInAccount()
+                val authSecrets = buildMap {
+                    put("ytm_cookie", cookieHeader)
+                    api.delegatedSessionId?.let { put("ytm_delegated_session_id", it) }
+                    if (api.authUser != "0") put("ytm_auth_user", api.authUser)
                 }
-                val account = runCatching {
-                    parseAccountMenu(api.accountMenu())
-                }.getOrNull() ?: Account(id = "ytm_user", name = "YouTube Music")
-                AuthResult(account, secrets = mapOf("ytm_cookie" to cookieHeader))
+                AuthResult(account, secrets = authSecrets)
             }
         }
 
@@ -123,13 +146,14 @@ internal fun EchoScope<StandardFeedItem>.ytmAuth(deps: YtmDeps) {
                         "Cookie header must include SAPISID (or __Secure-3PAPISID)",
                     )
                 }
-                if (runCatching { creds.put("ytm_cookie", raw) }.isFailure) {
-                    logger.warn("Failed to persist YouTube Music cookie")
+                api.bootstrapWebConfig(force = true, notifyPremium = false)
+                val account = resolveLoggedInAccount()
+                val authSecrets = buildMap {
+                    put("ytm_cookie", raw)
+                    api.delegatedSessionId?.let { put("ytm_delegated_session_id", it) }
+                    if (api.authUser != "0") put("ytm_auth_user", api.authUser)
                 }
-                val account = runCatching {
-                    parseAccountMenu(api.accountMenu())
-                }.getOrNull() ?: Account(id = "ytm_user", name = "YouTube Music")
-                AuthResult(account, secrets = mapOf("ytm_cookie" to raw))
+                AuthResult(account, secrets = authSecrets)
             }
         }
     }

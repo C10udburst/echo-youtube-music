@@ -1,42 +1,13 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
-import dev.brahmkshatriya.echo.Extension
-import dev.brahmkshatriya.echo.dsl.EchoCredentials
-import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.dsl.EchoScope
-import dev.brahmkshatriya.echo.dsl.EchoStorage
-import dev.brahmkshatriya.echo.dsl.extension
-import dev.brahmkshatriya.echo.models.Account
-import dev.brahmkshatriya.echo.models.AuthResult
-import dev.brahmkshatriya.echo.models.ChoiceOption
-import dev.brahmkshatriya.echo.models.DeepLinkTarget
-import dev.brahmkshatriya.echo.models.EchoError
-import dev.brahmkshatriya.echo.models.FormField
-import dev.brahmkshatriya.echo.models.Lyrics
-import dev.brahmkshatriya.echo.models.QuickSearchItem
-import dev.brahmkshatriya.echo.models.StandardFeedItem
-import dev.brahmkshatriya.echo.models.StreamMedia
-import dev.brahmkshatriya.echo.models.Streamable
+import dev.brahmkshatriya.echo.models.FeedItem
+import dev.brahmkshatriya.echo.models.FeedPage
 import dev.brahmkshatriya.echo.models.Tab
-import dev.brahmkshatriya.echo.models.WebProfile
-import dev.brahmkshatriya.echo.models.album
-import dev.brahmkshatriya.echo.models.artist
-import dev.brahmkshatriya.echo.models.asException
-import dev.brahmkshatriya.echo.models.playlist
-import dev.brahmkshatriya.echo.models.radio
 import dev.brahmkshatriya.echo.models.toFeedPage
-import dev.brahmkshatriya.echo.models.toStreamMedia
-import dev.brahmkshatriya.echo.models.track
-import kotlin.time.Clock
-import kotlin.time.ExperimentalTime
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
+import kotlinx.coroutines.CancellationException
 
-internal fun EchoScope<StandardFeedItem>.ytmAlbums(deps: YtmDeps) {
+internal fun EchoScope.ytmAlbums(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
     val cacheJson = deps.cacheJson
@@ -46,7 +17,11 @@ internal fun EchoScope<StandardFeedItem>.ytmAlbums(deps: YtmDeps) {
             val root = cachedJsonObject(cache, cacheJson, "album:${partial.id}", TTL_BROWSE_MS, api.isAuthenticated) {
                 api.browse(browseId = partial.id)
             }
-            val album = parseAlbumHeader(partial.id, root, partial.title)
+            val album = parseAlbumHeader(
+                partial.id, root, partial.title,
+                fallbackCover = partial.cover,
+                cookie = api.cookie,
+            )
             // Header artists carry no avatars in the browse response; fetch them so the
             // album screen shows real pictures instead of placeholders.
             album.copy(artists = hydrateArtistCovers(api, cache, album.artists))
@@ -66,19 +41,44 @@ internal fun EchoScope<StandardFeedItem>.ytmAlbums(deps: YtmDeps) {
             parseListTracks(root, parentAlbum = a)
         }
         feed { a ->
-            // Album-screen tabs — radio-seeded recommendations plus artist-scoped
-            // searches (limusic more_songs()/more_cards() equivalents).
+            // Real site secondary shelves (Other versions, Releases for you) as default tab,
+            // alongside radio-seeded recommendations and artist-scoped searches.
             tabs(
+                Tab("related", "Related"),
                 Tab("recommended", "Recommended"),
                 Tab("more_artist", "More by Artist"),
                 Tab("similar_albums", "Similar Albums"),
             )
             page { tab, cursor ->
+                suspend fun loadRecommendedPage(nextCursor: String?): FeedPage<FeedItem> {
+                    val seed = albumRadioSeed(api, a, cache, cacheJson)
+                    val playlistId = seed.first
+                    val seedVideoId = seed.second
+                    val root = if (nextCursor != null) {
+                        api.next(continuation = nextCursor)
+                    } else {
+                        api.next(videoId = seedVideoId, playlistId = playlistId)
+                    }
+                    val page = parseWatchNextTracks(root)
+                    return if (page.items.isEmpty()) {
+                        emptyList<FeedItem>().toFeedPage(nextCursor = page.nextCursor)
+                    } else {
+                        listOf(
+                            FeedItem.TrackList(
+                                id = "recommended:${a.id}",
+                                title = "Recommended",
+                                layout = FeedItem.Layout.Grid,
+                                tracks = page.items,
+                            ),
+                        ).toFeedPage(nextCursor = page.nextCursor)
+                    }
+                }
+
                 when (tab?.id) {
                     "more_artist", "similar_albums" -> {
                         val artistName = a.artists.firstOrNull()?.name
                         if (artistName.isNullOrBlank()) {
-                            return@page emptyList<StandardFeedItem>().toFeedPage()
+                            return@page emptyList<FeedItem>().toFeedPage()
                         }
                         val params = if (tab.id == "more_artist") {
                             YtmSearchParams.SONGS
@@ -99,34 +99,47 @@ internal fun EchoScope<StandardFeedItem>.ytmAlbums(deps: YtmDeps) {
                             // Drop the album the user is already looking at.
                             searchPage.copy(
                                 items = searchPage.items.filterNot {
-                                    (it as? StandardFeedItem.Media)?.item?.id == a.id
+                                    (it as? FeedItem.Media)?.item?.id == a.id
                                 },
                             )
                         } else {
                             searchPage
                         }
                     }
+                    "recommended" -> loadRecommendedPage(cursor)
                     else -> {
-                        // "Recommended": seed the album radio (RDAMPL over the album's audio
-                        // playlist) and serve watch-next tracks, paginated by continuation.
-                        val (playlistId, seedVideoId) = albumRadioSeed(api, a)
-                        val root = if (cursor != null) {
-                            api.next(continuation = cursor)
-                        } else {
-                            api.next(videoId = seedVideoId, playlistId = playlistId)
+                        if (cursor != null) {
+                            return@page parseRelatedBrowsePage(api.browse(continuation = cursor))
                         }
-                        val page = parseWatchNextTracks(root)
-                        if (page.items.isEmpty()) {
-                            emptyList<StandardFeedItem>().toFeedPage(nextCursor = page.nextCursor)
-                        } else {
-                            listOf(
-                                StandardFeedItem.TrackList(
-                                    id = "recommended:${a.id}",
-                                    title = "Recommended",
-                                    tracks = page.items,
-                                )
-                            ).toFeedPage(nextCursor = page.nextCursor)
+                        val albumRoot = cachedJsonObject(
+                            cache, cacheJson, "album:${a.id}", TTL_BROWSE_MS, api.isAuthenticated,
+                        ) {
+                            api.browse(browseId = a.id)
                         }
+                        val shelves = parseSecondaryBrowseShelves(albumRoot)
+                        val cont = extractSecondaryContinuation(albumRoot)
+                        if (shelves.isNotEmpty()) {
+                            return@page shelves.toFeedPage(nextCursor = cont)
+                        }
+                        if (!cont.isNullOrBlank()) {
+                            val relPage = try {
+                                val relRoot = cachedJsonObject(
+                                    cache, cacheJson, "album-related:${a.id}",
+                                    TTL_BROWSE_MS, api.isAuthenticated,
+                                ) {
+                                    api.browse(continuation = cont)
+                                }
+                                parseRelatedBrowsePage(relRoot)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                            if (relPage != null && relPage.items.isNotEmpty()) {
+                                return@page relPage
+                            }
+                        }
+                        loadRecommendedPage(null)
                     }
                 }
             }
@@ -134,7 +147,7 @@ internal fun EchoScope<StandardFeedItem>.ytmAlbums(deps: YtmDeps) {
     }
 }
 
-internal fun EchoScope<StandardFeedItem>.ytmArtists(deps: YtmDeps) {
+internal fun EchoScope.ytmArtists(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
     val cacheJson = deps.cacheJson
@@ -144,14 +157,19 @@ internal fun EchoScope<StandardFeedItem>.ytmArtists(deps: YtmDeps) {
             val root = cachedJsonObject(cache, cacheJson, "artist:${partial.id}", TTL_BROWSE_MS, api.isAuthenticated) {
                 api.browse(browseId = partial.id)
             }
-            parseArtistHeader(partial.id, root, partial.name)
+            parseArtistHeader(
+                partial.id, root, partial.name,
+                fallbackCover = partial.cover,
+                cookie = api.cookie,
+            )
         }
         feed { ar ->
             page { _, cursor ->
                 val root = if (cursor != null) {
                     api.browse(continuation = cursor)
                 } else {
-                    cachedJsonObject(cache, cacheJson, "artist-feed:${ar.id}", TTL_BROWSE_MS, api.isAuthenticated) {
+                    // Shares the canonical "artist:" cache key with artists { load }.
+                    cachedJsonObject(cache, cacheJson, "artist:${ar.id}", TTL_BROWSE_MS, api.isAuthenticated) {
                         api.browse(browseId = ar.id)
                     }
                 }
@@ -161,72 +179,192 @@ internal fun EchoScope<StandardFeedItem>.ytmArtists(deps: YtmDeps) {
     }
 }
 
-internal fun EchoScope<StandardFeedItem>.ytmPlaylists(deps: YtmDeps) {
+internal fun EchoScope.ytmPlaylists(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
     val cacheJson = deps.cacheJson
 
+    suspend fun browsePlaylistSafe(rawId: String): kotlinx.serialization.json.JsonObject {
+        val browseId = normalizePlaylistBrowseId(rawId)
+        return try {
+            api.browse(browseId = browseId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Bare PL... / RDCLAK... playlist IDs (e.g. from deep links) need a VL prefix for /browse.
+            if (!browseId.startsWith("VL") && !browseId.startsWith("MPREb_") && !browseId.startsWith("MPSPPL")) {
+                api.browse(browseId = "VL$browseId")
+            } else {
+                throw e
+            }
+        }
+    }
+
     playlists {
         load { partial ->
-            val browseId = normalizePlaylistBrowseId(partial.id)
-            // "playlist:" is the canonical browse cache key; tracks/suggestions share it.
-            val root = cachedJsonObject(cache, cacheJson, "playlist:$browseId", TTL_BROWSE_MS, api.isAuthenticated) {
-                api.browse(browseId = browseId)
+            if (partial.extras["isWatchPlaylist"] == "true" || isWatchOnlyPlaylistId(partial.id)) {
+                return@load partial.copy(
+                    actions = partial.actions.ifEmpty { defaultContainerActions },
+                )
             }
-            val playlist = parsePlaylistHeader(partial.id, root, partial.title)
-            playlist.copy(artists = hydrateArtistCovers(api, cache, playlist.artists))
+            val browseId = normalizePlaylistBrowseId(partial.id)
+            // "playlist:" is the canonical browse cache key; only cache responses that actually
+            // carry content so watch-only mixes never poison playlist track lookups.
+            val root = cachedJsonObjectIf(
+                cache, cacheJson, "playlist:$browseId", TTL_BROWSE_MS, api.isAuthenticated,
+                { hasTrackListEnvelope(it) },
+            ) {
+                browsePlaylistSafe(partial.id)
+            }
+            val playlist = parsePlaylistHeader(
+                id = partial.id,
+                root = root,
+                fallbackTitle = partial.title,
+                fallbackCover = partial.cover,
+                fallbackSubtitle = partial.subtitle,
+                cookie = api.cookie,
+            )
+            playlist.copy(
+                artists = hydrateArtistCovers(api, cache, playlist.artists),
+                extras = partial.extras + playlist.extras,
+            )
         }
         tracks { pl, cursor ->
-            val root = if (cursor != null) {
-                api.browse(continuation = cursor)
-            } else {
-                val browseId = normalizePlaylistBrowseId(pl.id)
-                cachedJsonObjectIf(
-                    cache, cacheJson, "playlist:$browseId", TTL_BROWSE_MS, api.isAuthenticated,
-                    { parseListTracks(it).items.isNotEmpty() },
-                ) {
-                    api.browse(browseId = browseId)
+            if (cursor != null) {
+                if (cursor.startsWith("next:")) {
+                    return@tracks parseWatchNextTracks(api.next(continuation = cursor.removePrefix("next:")))
+                        .let { p -> p.copy(nextCursor = p.nextCursor?.let { "next:$it" }) }
                 }
+                val page = parseListTracks(api.browse(continuation = cursor))
+                return@tracks YtmPagination.fetchPlaylistPageAhead({ token -> api.browse(continuation = token) }, page)
+            }
+            if (pl.extras["isWatchPlaylist"] == "true" || isWatchOnlyPlaylistId(pl.id)) {
+                val nextRoot = api.next(
+                    playlistId = pl.id.removePrefix("VL"),
+                    params = pl.extras["radioParams"],
+                )
+                return@tracks parseWatchNextTracks(nextRoot)
+                    .let { p -> p.copy(nextCursor = p.nextCursor?.let { "next:$it" }) }
+            }
+            val browseId = normalizePlaylistBrowseId(pl.id)
+            val root = cachedJsonObjectIf(
+                cache, cacheJson, "playlist:$browseId", TTL_BROWSE_MS, api.isAuthenticated,
+                { hasTrackListEnvelope(it) && parseListTracks(it).items.isNotEmpty() },
+            ) {
+                browsePlaylistSafe(pl.id)
+            }
+            // Some personalized mixes / album playlists answer /browse with HTTP 200 and no
+            // contents envelope; fall back cleanly to /youtubei/v1/next instead of throwing.
+            if (!hasTrackListEnvelope(root)) {
+                val nextRoot = api.next(
+                    playlistId = pl.id.removePrefix("VL"),
+                    params = pl.extras["radioParams"],
+                )
+                return@tracks parseWatchNextTracks(nextRoot)
+                    .let { p -> p.copy(nextCursor = p.nextCursor?.let { "next:$it" }) }
             }
             val page = parseListTracks(root)
             // Jump several pages ahead in one call where the token shape allows it.
             YtmPagination.fetchPlaylistPageAhead({ token -> api.browse(continuation = token) }, page)
         }
         feed { pl ->
-            // "Suggestions" mirrors limusic's playlist_suggestions() radio fallback —
-            // an RDAMPL radio over the playlist, minus tracks the playlist already contains.
-            tabs(Tab("suggestions", "Suggestions"))
-            page { _, cursor ->
-                val playlistId = radioMixId("RDAMPL", pl.id)
-                val root = if (cursor != null) {
-                    api.next(continuation = cursor)
-                } else {
-                    api.next(playlistId = playlistId)
-                }
-                val page = parseWatchNextTracks(root)
-                val ownedIds = if (cursor == null) {
-                    val browseId = normalizePlaylistBrowseId(pl.id)
-                    val ownedRoot = cachedJsonObject(
-                        cache, cacheJson, "playlist:$browseId", TTL_BROWSE_MS, api.isAuthenticated,
-                    ) {
-                        api.browse(browseId = browseId)
+            // Real site "Related playlists" continuation as default tab, alongside RDAMPL
+            // radio "Suggestions" minus tracks the playlist already contains.
+            tabs(
+                Tab("related", "Related"),
+                Tab("suggestions", "Suggestions"),
+            )
+            page { tab, cursor ->
+                val browseId = normalizePlaylistBrowseId(pl.id)
+
+                suspend fun loadSuggestionsPage(nextCursor: String?): FeedPage<FeedItem> {
+                    val playlistId = radioMixId("RDAMPL", pl.id)
+                    val root = if (nextCursor != null) {
+                        api.next(continuation = nextCursor)
+                    } else {
+                        api.next(playlistId = playlistId)
                     }
-                    parseListTracks(ownedRoot).items.map { it.id }.toSet()
-                } else {
-                    emptySet()
+                    val page = parseWatchNextTracks(root)
+                    val ownedIds = if (nextCursor == null && !isWatchOnlyPlaylistId(pl.id)) {
+                        val ownedRoot = try {
+                            cachedJsonObjectIf(
+                                cache, cacheJson, "playlist:$browseId", TTL_BROWSE_MS, api.isAuthenticated,
+                                { hasTrackListEnvelope(it) },
+                            ) {
+                                browsePlaylistSafe(pl.id)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (ownedRoot != null && hasTrackListEnvelope(ownedRoot)) {
+                            parseListTracks(ownedRoot).items.map { it.id }.toSet()
+                        } else {
+                            emptySet()
+                        }
+                    } else {
+                        emptySet()
+                    }
+                    val items = page.items.filterNot { it.id in ownedIds }
+                    return if (items.isEmpty()) {
+                        emptyList<FeedItem>().toFeedPage(nextCursor = page.nextCursor)
+                    } else {
+                        listOf(
+                            FeedItem.TrackList(
+                                id = "suggestions:${pl.id}",
+                                title = "Suggestions",
+                                layout = FeedItem.Layout.Grid,
+                                tracks = items,
+                            ),
+                        ).toFeedPage(nextCursor = page.nextCursor)
+                    }
                 }
-                val items = page.items.filterNot { it.id in ownedIds }
-                if (items.isEmpty()) {
-                    emptyList<StandardFeedItem>().toFeedPage(nextCursor = page.nextCursor)
-                } else {
-                    listOf(
-                        StandardFeedItem.TrackList(
-                            id = "suggestions:${pl.id}",
-                            title = "Suggestions",
-                            tracks = items,
-                        )
-                    ).toFeedPage(nextCursor = page.nextCursor)
+
+                if (tab?.id == "suggestions" || isWatchOnlyPlaylistId(pl.id)) {
+                    return@page loadSuggestionsPage(cursor)
                 }
+                if (cursor != null) {
+                    return@page parseRelatedBrowsePage(api.browse(continuation = cursor))
+                }
+                val plRoot = try {
+                    cachedJsonObjectIf(
+                        cache, cacheJson, "playlist:$browseId", TTL_BROWSE_MS, api.isAuthenticated,
+                        { hasTrackListEnvelope(it) },
+                    ) {
+                        browsePlaylistSafe(pl.id)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (plRoot != null && hasTrackListEnvelope(plRoot)) {
+                    val inlineShelves = parseSecondaryBrowseShelves(plRoot)
+                    val cont = extractSecondaryContinuation(plRoot)
+                    if (inlineShelves.isNotEmpty()) {
+                        return@page inlineShelves.toFeedPage(nextCursor = cont)
+                    }
+                    if (!cont.isNullOrBlank()) {
+                        val relPage = try {
+                            val relRoot = cachedJsonObject(
+                                cache, cacheJson, "playlist-related:$browseId",
+                                TTL_BROWSE_MS, api.isAuthenticated,
+                            ) {
+                                api.browse(continuation = cont)
+                            }
+                            parseRelatedBrowsePage(relRoot)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (relPage != null && relPage.items.isNotEmpty()) {
+                            return@page relPage
+                        }
+                    }
+                }
+                loadSuggestionsPage(null)
             }
         }
     }

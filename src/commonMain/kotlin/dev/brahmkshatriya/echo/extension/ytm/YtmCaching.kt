@@ -2,6 +2,7 @@ package dev.brahmkshatriya.echo.extension.ytm
 
 import dev.brahmkshatriya.echo.dsl.EchoStorage
 import dev.brahmkshatriya.echo.models.QuickSearchItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -22,7 +23,13 @@ internal class YtmResponseCache(private val storage: EchoStorage) {
         if (sep <= 0) return null
         val timestamp = raw.substring(0, sep).toLongOrNull() ?: return null
         if (nowMillis() - timestamp > ttlMillis) {
-            runCatching { storage.delete(EchoStorage.StorageArea.Cache, key) }
+            try {
+                storage.delete(EchoStorage.StorageArea.Cache, key)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Best-effort cache eviction.
+            }
             return null
         }
         raw.substring(sep + 1)
@@ -30,8 +37,12 @@ internal class YtmResponseCache(private val storage: EchoStorage) {
 
     @OptIn(ExperimentalTime::class)
     suspend fun put(key: String, value: String) {
-        runCatching {
+        try {
             storage.writeText(EchoStorage.StorageArea.Cache, key, "${nowMillis()}|$value")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort cache write.
         }
     }
 }
@@ -68,7 +79,13 @@ internal suspend fun cachedJsonObjectIf(
     }
     val fresh = fetch()
     if (worthCaching(fresh)) {
-        runCatching { cache.put(key, json.encodeToString(JsonObject.serializer(), fresh)) }
+        try {
+            cache.put(key, json.encodeToString(JsonObject.serializer(), fresh))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort cache write.
+        }
     }
     return fresh
 }
@@ -94,7 +111,13 @@ internal class YtmSuggestionPrefs(private val storage: EchoStorage) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return
         val updated = deleted() + trimmed
-        runCatching { storage.writeText(area, key, updated.joinToString("\n")) }
+        try {
+            storage.writeText(area, key, updated.joinToString("\n"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort persistence.
+        }
     }
 
     suspend fun filter(items: List<QuickSearchItem>): List<QuickSearchItem> {

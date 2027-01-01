@@ -2,7 +2,6 @@ package dev.brahmkshatriya.echo.extension.ytm
 
 import dev.brahmkshatriya.echo.models.Capability
 import dev.brahmkshatriya.echo.models.track
-import dev.brahmkshatriya.echo.testing.EchoTestConfig
 import dev.brahmkshatriya.echo.testing.test
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -80,16 +79,16 @@ class YtmHistoryTest {
             }
             """.trimIndent(),
         )
-        val (url, cpn) = extractPlaybackTracking(root)
-        assertEquals("https://s.youtube.com/api/stats/playback?ns=yt&docid=vid1", url)
-        assertEquals("cpnXYZ", cpn)
+        val tracking = extractPlaybackTracking(root)
+        assertEquals("https://s.youtube.com/api/stats/playback?ns=yt&docid=vid1", tracking.first)
+        assertEquals("cpnXYZ", tracking.second)
     }
 
     @Test
     fun extractPlaybackTrackingToleratesMissingBlocks() {
-        val (url, cpn) = extractPlaybackTracking(json("""{"cpn": "x"}"""))
-        assertNull(url)
-        assertEquals("x", cpn)
+        val tracking = extractPlaybackTracking(json("""{"cpn": "x"}"""))
+        assertNull(tracking.first)
+        assertEquals("x", tracking.second)
     }
 
     @Test
@@ -171,8 +170,6 @@ class YtmHistoryTest {
             version = "1.0.0"
             permissions {
                 http("*.youtube.com")
-                storage()
-                credentials()
             }
         }) {
             assertTrue(Capability.TrackerMark in extension.capabilities)

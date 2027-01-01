@@ -88,7 +88,7 @@ class YtmArtistCoverTest {
         val root = json.parseToJsonElement(ARTIST_HEADER_FIXTURE).jsonObject
         val header = root.obj("header")?.obj("musicImmersiveHeaderRenderer")
         val thumb = extractBestThumbnail(header)
-        assertEquals("https://lh3.googleusercontent.com/banner=w1500-h625", (thumb as? ImageSource.Url)?.url)
+        assertEquals("https://lh3.googleusercontent.com/banner=w1500-h625", thumb?.url)
     }
 
     @Test

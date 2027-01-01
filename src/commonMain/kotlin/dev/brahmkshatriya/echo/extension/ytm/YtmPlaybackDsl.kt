@@ -1,49 +1,139 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
-import dev.brahmkshatriya.echo.Extension
-import dev.brahmkshatriya.echo.dsl.EchoCredentials
-import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.dsl.EchoScope
-import dev.brahmkshatriya.echo.dsl.EchoStorage
-import dev.brahmkshatriya.echo.dsl.extension
-import dev.brahmkshatriya.echo.models.Account
-import dev.brahmkshatriya.echo.models.AuthResult
-import dev.brahmkshatriya.echo.models.ChoiceOption
-import dev.brahmkshatriya.echo.models.DeepLinkTarget
 import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.EchoException
-import dev.brahmkshatriya.echo.models.FormField
 import dev.brahmkshatriya.echo.models.Lyrics
-import dev.brahmkshatriya.echo.models.QuickSearchItem
-import dev.brahmkshatriya.echo.models.StandardFeedItem
-import dev.brahmkshatriya.echo.models.StreamMedia
-import dev.brahmkshatriya.echo.models.Streamable
-import dev.brahmkshatriya.echo.models.Tab
-import dev.brahmkshatriya.echo.models.WebProfile
-import dev.brahmkshatriya.echo.models.album
-import dev.brahmkshatriya.echo.models.artist
-import dev.brahmkshatriya.echo.models.asException
-import dev.brahmkshatriya.echo.models.playlist
-import dev.brahmkshatriya.echo.models.radio
 import dev.brahmkshatriya.echo.models.toFeedPage
-import dev.brahmkshatriya.echo.models.toStreamMedia
-import dev.brahmkshatriya.echo.models.track
-import kotlin.time.Clock
-import kotlin.time.ExperimentalTime
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
+import kotlinx.coroutines.CancellationException
 
-internal fun EchoScope<StandardFeedItem>.ytmTracker(deps: YtmDeps) {
+internal fun EchoScope.ytmTracker(deps: YtmDeps) {
     val api = deps.api
     val logger = deps.logger
-    val cache = deps.cache
-    val cacheJson = deps.cacheJson
+    var activeSession: YtmHistorySession? = null
+
+    suspend fun ensurePlaybackPinged(session: YtmHistorySession, currentSec: Double) {
+        if (session.playbackPinged) return
+        val sent = try {
+            api.sendListeningHistoryPing(
+                trackExtras = session.trackExtras,
+                cmtSec = currentSec,
+                rtSec = session.elapsedWallSec(nowEpochMs()),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Failed to send listening history for ${session.trackId}: ${e.message}")
+            null
+        }
+        if (sent == true) {
+            session.playbackPinged = true
+        } else if (sent == false) {
+            logger.warn("YouTube Music rejected the listening history ping for ${session.trackId}")
+        }
+    }
+
+    suspend fun flushWatchtime(
+        session: YtmHistorySession,
+        endSec: Double,
+        state: String,
+        isFinal: Boolean = false,
+    ) {
+        val safeEnd = endSec.coerceAtLeast(session.segmentStartSec)
+        if (safeEnd - session.segmentStartSec < 1.0 && !isFinal) return
+        ensurePlaybackPinged(session, safeEnd)
+        if (!session.playbackPinged) return
+        if (safeEnd - session.segmentStartSec < 0.5) return
+        val sent = try {
+            api.sendWatchtimePing(
+                trackExtras = session.trackExtras,
+                startSec = session.segmentStartSec,
+                endSec = safeEnd,
+                currentSec = safeEnd,
+                rtSec = session.elapsedWallSec(nowEpochMs()),
+                state = state,
+                isFinal = isFinal,
+                durationSec = session.durationSec,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Failed to send watchtime for ${session.trackId}: ${e.message}")
+            null
+        }
+        if (sent == true) {
+            session.segmentStartSec = safeEnd
+            session.lastMediaSec = safeEnd
+        }
+    }
 
     tracker {
+        onTrackChanged { details ->
+            val previous = activeSession
+            activeSession = null
+            if (previous != null && canReportListeningHistory(deps.sendListeningHistory(), api.isAuthenticated)) {
+                flushWatchtime(previous, previous.lastMediaSec, state = "paused", isFinal = true)
+            }
+            if (details == null || !canReportListeningHistory(deps.sendListeningHistory(), api.isAuthenticated)) {
+                return@onTrackChanged
+            }
+            if (details.track.extras[YtmHistoryExtras.PLAYBACK_URL].isNullOrBlank()) return@onTrackChanged
+            val startSec = (details.positionMs.coerceAtLeast(0L)) / 1000.0
+            val durSec = (details.durationMs ?: details.track.durationMs)?.let { it / 1000.0 }
+            val session = YtmHistorySession(
+                trackId = details.track.id,
+                trackExtras = details.track.extras,
+                durationSec = durSec,
+                startedAtWallMs = nowEpochMs(),
+                initialMediaSec = startSec,
+            )
+            activeSession = session
+            ensurePlaybackPinged(session, startSec)
+        }
+        onPlayingChanged { details, isPlaying ->
+            if (!canReportListeningHistory(deps.sendListeningHistory(), api.isAuthenticated)) return@onPlayingChanged
+            val session = activeSession ?: return@onPlayingChanged
+            val posSec = details?.positionMs?.coerceAtLeast(0L)?.let { it / 1000.0 } ?: session.lastMediaSec
+            if (!isPlaying && session.isPlaying) {
+                session.isPlaying = false
+                flushWatchtime(session, posSec, state = "paused", isFinal = details == null)
+            } else if (isPlaying && !session.isPlaying) {
+                session.isPlaying = true
+                session.segmentStartSec = posSec
+                session.lastMediaSec = posSec
+                ensurePlaybackPinged(session, posSec)
+            }
+        }
+        onSeek { details ->
+            if (!canReportListeningHistory(deps.sendListeningHistory(), api.isAuthenticated)) return@onSeek
+            val session = activeSession ?: return@onSeek
+            if (session.trackId != details.track.id) return@onSeek
+            if (session.lastMediaSec > session.segmentStartSec + 1.0) {
+                flushWatchtime(session, session.lastMediaSec, state = if (session.isPlaying) "playing" else "paused")
+            }
+            val newSec = (details.positionMs.coerceAtLeast(0L)) / 1000.0
+            session.segmentStartSec = newSec
+            session.lastMediaSec = newSec
+        }
+        onProgress(intervalMs = 15_000L) { details ->
+            if (!canReportListeningHistory(deps.sendListeningHistory(), api.isAuthenticated)) return@onProgress
+            val currentSec = (details.positionMs.coerceAtLeast(0L)) / 1000.0
+            var session = activeSession
+            if (session == null || session.trackId != details.track.id) {
+                if (details.track.extras[YtmHistoryExtras.PLAYBACK_URL].isNullOrBlank()) return@onProgress
+                val durSec = (details.durationMs ?: details.track.durationMs)?.let { it / 1000.0 }
+                session = YtmHistorySession(
+                    trackId = details.track.id,
+                    trackExtras = details.track.extras,
+                    durationSec = durSec,
+                    startedAtWallMs = nowEpochMs(),
+                    initialMediaSec = 0.0,
+                )
+                activeSession = session
+            }
+            session.lastMediaSec = currentSec
+            flushWatchtime(session, currentSec, state = "playing")
+        }
         mark {
             thresholdMs { details ->
                 historyThresholdMs(details.durationMs ?: details.track.durationMs)
@@ -52,25 +142,26 @@ internal fun EchoScope<StandardFeedItem>.ytmTracker(deps: YtmDeps) {
                 if (!canReportListeningHistory(deps.sendListeningHistory(), api.isAuthenticated)) {
                     return@handle
                 }
-                // null = nothing to ping (no ping data on this track), so only a rejection is loud.
-                val sent = runCatching {
-                    api.sendListeningHistoryPing(details.track.extras)
-                }.onFailure {
-                    logger.warn(
-                        "Failed to send listening history for ${details.track.id}: ${it.message}",
-                    )
-                }.getOrNull()
-                if (sent == false) {
-                    logger.warn(
-                        "YouTube Music rejected the listening history ping for ${details.track.id}",
-                    )
+                val currentSec = (details.positionMs.coerceAtLeast(0L)) / 1000.0
+                val session = activeSession?.takeIf { it.trackId == details.track.id } ?: run {
+                    if (details.track.extras[YtmHistoryExtras.PLAYBACK_URL].isNullOrBlank()) return@handle
+                    val durSec = (details.durationMs ?: details.track.durationMs)?.let { it / 1000.0 }
+                    YtmHistorySession(
+                        trackId = details.track.id,
+                        trackExtras = details.track.extras,
+                        durationSec = durSec,
+                        startedAtWallMs = nowEpochMs(),
+                        initialMediaSec = 0.0,
+                    ).also { activeSession = it }
                 }
+                ensurePlaybackPinged(session, currentSec)
+                flushWatchtime(session, currentSec, state = "playing")
             }
         }
     }
 }
 
-internal fun EchoScope<StandardFeedItem>.ytmLyrics(deps: YtmDeps) {
+internal fun EchoScope.ytmLyrics(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
     val cacheJson = deps.cacheJson
@@ -86,7 +177,7 @@ internal fun EchoScope<StandardFeedItem>.ytmLyrics(deps: YtmDeps) {
             val lyricsBrowseId: String? = if (cached != null) {
                 cached.takeIf { it.isNotEmpty() && it != "none" }
             } else {
-                val found = extractLyricsBrowseId(api.next(videoId = t.id))
+                val found = extractLyricsBrowseId(fetchWatchNextCached(api, cache, cacheJson, t.id))
                 cache.put(cacheKey, found ?: "none")
                 found
             }

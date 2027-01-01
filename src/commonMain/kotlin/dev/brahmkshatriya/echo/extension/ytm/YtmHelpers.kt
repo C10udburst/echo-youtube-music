@@ -1,35 +1,12 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
-import dev.brahmkshatriya.echo.Extension
-import dev.brahmkshatriya.echo.dsl.EchoCredentials
+import dev.brahmkshatriya.echo.dsl.EchoAccounts
 import dev.brahmkshatriya.echo.dsl.EchoLogger
-import dev.brahmkshatriya.echo.dsl.EchoScope
-import dev.brahmkshatriya.echo.dsl.EchoStorage
-import dev.brahmkshatriya.echo.dsl.extension
 import dev.brahmkshatriya.echo.models.Account
-import dev.brahmkshatriya.echo.models.AuthResult
-import dev.brahmkshatriya.echo.models.ChoiceOption
-import dev.brahmkshatriya.echo.models.DeepLinkTarget
 import dev.brahmkshatriya.echo.models.EchoError
-import dev.brahmkshatriya.echo.models.FormField
-import dev.brahmkshatriya.echo.models.Lyrics
-import dev.brahmkshatriya.echo.models.QuickSearchItem
-import dev.brahmkshatriya.echo.models.StandardFeedItem
-import dev.brahmkshatriya.echo.models.StreamMedia
-import dev.brahmkshatriya.echo.models.Streamable
-import dev.brahmkshatriya.echo.models.Tab
-import dev.brahmkshatriya.echo.models.WebProfile
-import dev.brahmkshatriya.echo.models.album
-import dev.brahmkshatriya.echo.models.artist
 import dev.brahmkshatriya.echo.models.asException
-import dev.brahmkshatriya.echo.models.playlist
-import dev.brahmkshatriya.echo.models.radio
-import dev.brahmkshatriya.echo.models.toFeedPage
 import dev.brahmkshatriya.echo.models.toImageSource
-import dev.brahmkshatriya.echo.models.toStreamMedia
-import dev.brahmkshatriya.echo.models.track
-import kotlin.time.Clock
-import kotlin.time.ExperimentalTime
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -56,34 +33,170 @@ internal fun normalizePlaylistBrowseId(id: String): String = when {
 }
 
 // Browse ids that only work for a signed-in account.
+// Note: FEmusic_moods_and_genres and FEmusic_moods_and_genres_category are public on music.youtube.com.
 internal fun String.isLibraryScoped(): Boolean =
     startsWith("FEmusic_library") ||
         startsWith("FEmusic_liked") ||
         startsWith("FEmusic_subscriptions") ||
-        startsWith("FEmusic_history") ||
-        startsWith("FEmusic_mood")
+        startsWith("FEmusic_history")
+
+/**
+ * Updates the active Echo account's subtitle (and optional refreshed profile fields) in place so
+ * the account sheet and header always reflect whether the user has YouTube Premium or Free.
+ */
+internal suspend fun syncAccountSubscriptionStatus(
+    accounts: EchoAccounts,
+    logger: EchoLogger,
+    isPremium: Boolean,
+    refreshedAccount: Account? = null,
+    expectedAccountId: String? = null,
+) {
+    val current = try {
+        accounts.current()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        return
+    } ?: return
+    if (expectedAccountId != null && current.id != expectedAccountId) return
+    val baseIdentity = refreshedAccount?.subtitle ?: current.subtitle
+    val nextSubtitle = formatAccountSubtitle(baseIdentity, isPremium)
+    val nextName = refreshedAccount?.name?.takeIf { it.isNotBlank() } ?: current.name
+    val nextAvatar = refreshedAccount?.avatar ?: current.avatar
+    val nextExtras = current.extras + ("is_premium" to isPremium.toString())
+    val updated = current.copy(
+        name = nextName,
+        subtitle = nextSubtitle,
+        avatar = nextAvatar,
+        extras = nextExtras,
+    )
+    if (updated == current) return
+    try {
+        accounts.upsert(updated)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logger.warn("Failed to update YouTube Music account subscription subtitle: ${e.message}")
+    }
+}
+
+/**
+ * Refreshes the signed-in account's Premium status from `music.youtube.com` `ytcfg`
+ * (`IS_SUBSCRIBER`), falling back to `/youtubei/v1/account/account_menu` when `ytcfg` does not
+ * report a logged-in subscriber flag or when the stored account lacks profile identity/avatar.
+ */
+internal suspend fun refreshAccountSubscriptionStatus(
+    api: InnerTubeClient,
+    accounts: EchoAccounts,
+    logger: EchoLogger,
+    currentAccount: Account? = null,
+) {
+    if (!api.isAuthenticated) return
+    val expectedId = currentAccount?.id
+    val cfg = try {
+        api.bootstrapWebConfig(force = true, notifyPremium = false)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+    val account = currentAccount ?: try {
+        accounts.current()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+    val needsProfileFallback = account == null ||
+        stripPlanTierFromSubtitle(account.subtitle).isNullOrBlank() ||
+        account.name == "YouTube Music"
+    // Avoid chaining a second failing request when the initial network fetch failed offline.
+    if (cfg != null && (api.isPremium == null || needsProfileFallback)) {
+        val menu = try {
+            api.accountMenu()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (menu != null) {
+            val resolvedPremium = api.isPremium ?: parseAccountMenuPremium(menu)
+            val parsed = parseAccountMenu(menu, isPremium = resolvedPremium)
+            if (resolvedPremium != null) {
+                api.updatePremiumStatus(resolvedPremium, notify = false)
+                syncAccountSubscriptionStatus(
+                    accounts, logger, resolvedPremium, refreshedAccount = parsed, expectedAccountId = expectedId,
+                )
+            }
+            return
+        }
+    }
+    api.isPremium?.let { premium ->
+        syncAccountSubscriptionStatus(accounts, logger, premium, expectedAccountId = expectedId)
+    }
+}
 
 // An empty account menu means the stored cookie no longer maps to an
 // account; clear it so the user gets a clean "sign in again" path.
 internal suspend fun verifyYtmSession(
     api: InnerTubeClient,
-    creds: EchoCredentials,
+    accounts: EchoAccounts,
     logger: EchoLogger,
 ) {
-    val menu = runCatching { api.accountMenu() }.getOrNull() ?: return
-    if (parseAccountMenu(menu) != null) return
+    try {
+        api.bootstrapWebConfig(force = true, notifyPremium = false)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // Non-fatal; fall back to account_menu below.
+    }
+    val menu = try {
+        api.accountMenu()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    } ?: return
+    val resolvedPremium = api.isPremium ?: parseAccountMenuPremium(menu)
+    val parsed = parseAccountMenu(menu, isPremium = resolvedPremium)
+    if (parsed != null) {
+        if (resolvedPremium != null) {
+            api.updatePremiumStatus(resolvedPremium, notify = false)
+            syncAccountSubscriptionStatus(accounts, logger, resolvedPremium, refreshedAccount = parsed)
+        }
+        return
+    }
     logger.warn("YouTube Music account menu is empty; clearing expired cookie")
     api.cookie = null
-    runCatching { creds.remove("ytm_cookie") }
+    try {
+        accounts.signOut()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // Session is already being cleared locally.
+    }
     throw EchoError.LoginRequired.asException(
         "Your YouTube Music session has expired. Please sign in again.",
     )
 }
 
-// Cache player resolutions per video so reloading a track does not
-// re-run the multi-client resolve; successful results only, short TTL.
-// metadata (resolvedAt/expiresAt) travels in the envelope so cached entries
-// still know when their URLs go stale.
+internal data class YtmRadioSeed(
+    val playlistId: String,
+    val videoId: String? = null,
+    val params: String? = null,
+)
+
+/** Playlist IDs that only serve tracks via `/youtubei/v1/next` rather than `/youtubei/v1/browse`. */
+internal fun isWatchOnlyPlaylistId(id: String): Boolean {
+    val bare = id.removePrefix("VL")
+    return bare.startsWith("RDTMAK") ||
+        bare.startsWith("RDAM") ||
+        bare.startsWith("RDEM") ||
+        bare.startsWith("OLAK5uy_")
+}
+
+// Cache player resolutions per video + auth state so signing in with YouTube Premium immediately
+// resolves fresh 256k streams, and deciphered audioFormats + trackingRoot survive cache hits.
 internal suspend fun resolveMediaFormatsCached(
     api: InnerTubeClient,
     cache: YtmResponseCache,
@@ -91,21 +204,25 @@ internal suspend fun resolveMediaFormatsCached(
     videoId: String,
     ttlMillis: Long,
 ): YtmResolvedMedia {
-    val key = "player:${Sha1.hex(videoId)}"
+    val key = "player:v4:${Sha1.hex("$videoId|${api.isAuthenticated}|${api.hl}")}"
     cache.get(key, ttlMillis)?.let { raw ->
         val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
         val playerRoot = root?.obj("playerRoot")
         if (playerRoot != null) {
             val userAgent = root.str("userAgent") ?: YtmClients.VISIONOS.userAgent
+            val cachedAudio = parseCachedAudioFormats(root, userAgent)
+                .ifEmpty { extractAudioFormats(playerRoot, userAgent) }
             return YtmResolvedMedia(
-                playerRoot,
-                extractAudioFormats(playerRoot, userAgent),
-                extractVideoFormats(playerRoot, userAgent),
+                playerRoot = playerRoot,
+                audioFormats = cachedAudio,
+                videoFormats = extractVideoFormats(playerRoot, userAgent),
                 hlsFormats = parseCachedHlsFormats(root, userAgent),
                 clientName = root.str("clientName") ?: "UNKNOWN",
                 resolvedAtMs = root.lng("resolvedAtMs") ?: nowEpochMs(),
                 expiresAtMs = root.lng("expiresAtMs"),
                 cipheredFormatCount = root.int("cipheredFormatCount") ?: 0,
+                cpn = root.str("cpn"),
+                trackingRoot = root.obj("trackingRoot"),
             )
         }
     }
@@ -122,6 +239,31 @@ internal suspend fun resolveMediaFormatsCached(
             put("resolvedAtMs", resolved.resolvedAtMs)
             put("expiresAtMs", resolved.expiresAtMs)
             put("cipheredFormatCount", resolved.cipheredFormatCount)
+            resolved.cpn?.let { put("cpn", it) }
+            resolved.trackingRoot?.let { put("trackingRoot", it) }
+            // Deciphered signatureCipher URLs are not plain in playerRoot, so cache audioFormats explicitly.
+            put("audioFormats", buildJsonArray {
+                resolved.audioFormats.forEach { fmt ->
+                    add(
+                        buildJsonObject {
+                            put("itag", fmt.itag)
+                            put("url", fmt.url)
+                            put("mimeType", fmt.mimeType)
+                            put("bitrate", fmt.bitrate)
+                            fmt.sampleRate?.let { put("sampleRate", it) }
+                            fmt.contentLength?.let { put("contentLength", it) }
+                            put("userAgent", fmt.userAgent)
+                            put("rawMimeType", fmt.rawMimeType)
+                            fmt.loudnessDb?.let { put("loudnessDb", it) }
+                            fmt.audioQuality?.let { put("audioQuality", it) }
+                            fmt.audioTrackId?.let { put("audioTrackId", it) }
+                            fmt.audioTrackName?.let { put("audioTrackName", it) }
+                            if (fmt.audioTrackIsDefault) put("audioTrackIsDefault", true)
+                            if (fmt.isDrc) put("isDrc", true)
+                        },
+                    )
+                }
+            })
             // HLS rendition URLs are not derivable from playerRoot alone, so they ride the envelope.
             put("hlsFormats", buildJsonArray {
                 resolved.hlsFormats.forEach { fmt ->
@@ -133,6 +275,7 @@ internal suspend fun resolveMediaFormatsCached(
                             fmt.itag?.let { put("itag", it) }
                             put("isAudioOnly", fmt.isAudioOnly)
                             put("bitrate", fmt.bitrate)
+                            fmt.audioTrackName?.let { put("audioTrackName", it) }
                         },
                     )
                 }
@@ -142,6 +285,29 @@ internal suspend fun resolveMediaFormatsCached(
     }
     return resolved
 }
+
+private fun parseCachedAudioFormats(root: JsonObject, fallbackUserAgent: String): List<YtmAudioFormat> =
+    root.arr("audioFormats")?.mapNotNull { el ->
+        val o = el.asObj() ?: return@mapNotNull null
+        val url = o.str("url")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val mime = o.str("mimeType")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        YtmAudioFormat(
+            itag = o.int("itag") ?: 0,
+            url = url,
+            mimeType = mime,
+            bitrate = o.int("bitrate") ?: 0,
+            sampleRate = o.int("sampleRate"),
+            contentLength = o.lng("contentLength"),
+            userAgent = o.str("userAgent") ?: fallbackUserAgent,
+            rawMimeType = o.str("rawMimeType") ?: mime,
+            loudnessDb = o.dbl("loudnessDb"),
+            audioQuality = o.str("audioQuality"),
+            audioTrackId = o.str("audioTrackId"),
+            audioTrackName = o.str("audioTrackName"),
+            audioTrackIsDefault = o.bool("audioTrackIsDefault") == true,
+            isDrc = o.bool("isDrc") == true,
+        )
+    }.orEmpty()
 
 /** Reads the cached [YtmResolvedMedia.hlsFormats] envelope field back (additive; absent = none). */
 private fun parseCachedHlsFormats(root: JsonObject, fallbackUserAgent: String): List<YtmHlsFormat> =
@@ -155,6 +321,7 @@ private fun parseCachedHlsFormats(root: JsonObject, fallbackUserAgent: String): 
             itag = o.int("itag"),
             isAudioOnly = o.str("isAudioOnly")?.toBoolean() ?: false,
             bitrate = o.int("bitrate") ?: 0,
+            audioTrackName = o.str("audioTrackName"),
         )
     }.orEmpty()
 
@@ -179,16 +346,40 @@ internal fun radioMixId(prefix: String, rawId: String): String {
 }
 
 /**
+ * Fetches and briefly caches `/youtubei/v1/next` for [videoId] so `tracks { feed }` (Related /
+ * Up Next) and `lyrics { forTrack }` reuse the same watch-next envelope instead of duplicating
+ * the request.
+ */
+internal suspend fun fetchWatchNextCached(
+    api: InnerTubeClient,
+    cache: YtmResponseCache,
+    json: Json,
+    videoId: String,
+): JsonObject = cachedJsonObject(
+    cache, json, "next:$videoId", TTL_BROWSE_MS, api.isAuthenticated,
+) {
+    api.next(videoId = videoId, playlistId = "RDAMVM$videoId")
+}
+
+/**
  * Seed an album radio: prefer RDAMPL over the album's own audio playlist (OLAK5uy_…),
  * falling back to RDAMVM over the album's first track. Returns (playlistId, seedVideoId).
  */
 internal suspend fun albumRadioSeed(
     api: InnerTubeClient,
     album: dev.brahmkshatriya.echo.models.Album,
+    cache: YtmResponseCache? = null,
+    cacheJson: Json? = null,
 ): Pair<String, String?> {
     // Deliberately un-caught: a failed browse (HTTP, auth, shape) must reach the user with its
     // own reason instead of collapsing into a generic "failed to seed".
-    val root = api.browse(browseId = album.id)
+    val root = if (cache != null && cacheJson != null) {
+        cachedJsonObject(cache, cacheJson, "album:${album.id}", TTL_BROWSE_MS, api.isAuthenticated) {
+            api.browse(browseId = album.id)
+        }
+    } else {
+        api.browse(browseId = album.id)
+    }
     extractAlbumAudioPlaylistId(root)?.let { audioPlaylist ->
         return radioMixId("RDAMPL", audioPlaylist) to null
     }
@@ -203,17 +394,33 @@ internal suspend fun albumRadioSeed(
 }
 
 /**
- * Seed an artist radio: RDAMVM does not accept channel ids, so browse the artist page and
- * seed over its first song. Returns (playlistId, seedVideoId).
+ * Seed an artist radio: prefer the artist page's dedicated `Mix` / `startRadioButton` watch
+ * endpoint (`RDEM...`), falling back to `RDAMVM` over the artist's first song.
  */
 internal suspend fun artistRadioSeed(
     api: InnerTubeClient,
     artist: dev.brahmkshatriya.echo.models.Artist,
-): Pair<String, String?> {
-    val root = api.browse(browseId = artist.id)
-    val firstTrack = parseListTracks(root).items.firstOrNull()
+    cache: YtmResponseCache? = null,
+    cacheJson: Json? = null,
+): YtmRadioSeed {
+    artist.extras["radioPlaylistId"]?.takeIf { it.isNotBlank() }?.let { pid ->
+        return YtmRadioSeed(
+            playlistId = pid,
+            videoId = artist.extras["radioVideoId"],
+            params = artist.extras["radioParams"],
+        )
+    }
+    val root = if (cache != null && cacheJson != null) {
+        cachedJsonObject(cache, cacheJson, "artist:${artist.id}", TTL_BROWSE_MS, api.isAuthenticated) {
+            api.browse(browseId = artist.id)
+        }
+    } else {
+        api.browse(browseId = artist.id)
+    }
+    extractArtistRadioSeed(root)?.let { return it }
+    val firstTrack = if (hasTrackListEnvelope(root)) parseListTracks(root).items.firstOrNull() else null
     if (firstTrack != null) {
-        return "RDAMVM${firstTrack.id}" to firstTrack.id
+        return YtmRadioSeed(playlistId = "RDAMVM${firstTrack.id}", videoId = firstTrack.id, params = "wAEB")
     }
     throw EchoError.Custom(
         "radio_seed",

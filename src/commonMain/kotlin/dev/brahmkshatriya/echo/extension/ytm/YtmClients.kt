@@ -14,19 +14,21 @@ internal data class YtmClientProfile(
     val platform: String? = null,
     val includeUserAgentInContext: Boolean = false,
     val loginSupported: Boolean = false,
+    val baseUrl: String = YtmClients.ORIGIN,
 )
 
 internal object YtmClients {
     const val ORIGIN = "https://music.youtube.com"
     const val REFERER = "https://music.youtube.com/"
+    const val YOUTUBE_ORIGIN = "https://www.youtube.com"
     const val USER_AGENT_WEB =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
-    // Matched to MetrolistGroup/innertubex
+    // Matched to live music.youtube.com WEB_REMIX web client (verified 2027-01-01)
     val WEB_REMIX = YtmClientProfile(
         id = "web_remix",
         clientName = "WEB_REMIX",
-        clientVersion = "1.20260707.12.00",
+        clientVersion = "1.20261213.16.00",
         clientId = "67",
         userAgent = USER_AGENT_WEB,
         loginSupported = true,
@@ -97,30 +99,35 @@ internal object YtmClients {
         includeUserAgentInContext = true,
     )
 
-    val ANDROID_VR_1_61_48 = YtmClientProfile(
-        id = "android_vr_1_61_48",
-        clientName = "ANDROID_VR",
-        clientVersion = "1.61.48",
-        clientId = "28",
+    // Downgraded TVHTML5 (5.x): yt-dlp's primary authenticated Premium client; supports cookie
+    // auth and serves 256 kbps Premium audio (itag 141 AAC / 774 Opus) without requiring PO tokens
+    // for Premium accounts once signatureCipher is deciphered via base.js.
+    val TV_DOWNGRADED = YtmClientProfile(
+        id = "tv_downgraded",
+        clientName = "TVHTML5",
+        clientVersion = "5.20261213",
+        clientId = "7",
         userAgent =
-            "com.google.android.apps.youtube.vr.oculus/1.61.48 " +
-                "(Linux; U; Android 12; en_US; Quest 3; Build/SQ3A.220605.009.A1; Cronet/132.0.6808.3)",
-        osName = "Android",
-        osVersion = "12",
-        deviceMake = "Oculus",
-        deviceModel = "Quest 3",
-        androidSdkVersion = "32",
-        includeUserAgentInContext = true,
+            "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold " +
+                "(unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)",
+        loginSupported = true,
+        baseUrl = YOUTUBE_ORIGIN,
     )
 
     /** Every bundled profile. */
     val ALL: List<YtmClientProfile> = listOf(
         WEB_REMIX,
+        TV_DOWNGRADED,
         IOS_MUSIC,
         VISIONOS,
         ANDROID_VR_1_65_10,
-        ANDROID_VR_1_61_48,
         IPHONE,
+    )
+
+    /** Cookie-authenticated web/TV clients tried first when signed in to unlock 256k Premium audio. */
+    val PREMIUM_AUTH_CLIENTS: List<YtmClientProfile> = listOf(
+        WEB_REMIX,
+        TV_DOWNGRADED,
     )
 
     // IPHONE sits after the plain-URL clients and before WEB_REMIX (the ciphered last
@@ -129,7 +136,6 @@ internal object YtmClients {
     val PLAYER_FALLBACKS: List<YtmClientProfile> = listOf(
         VISIONOS,
         ANDROID_VR_1_65_10,
-        ANDROID_VR_1_61_48,
         IPHONE,
     )
 
