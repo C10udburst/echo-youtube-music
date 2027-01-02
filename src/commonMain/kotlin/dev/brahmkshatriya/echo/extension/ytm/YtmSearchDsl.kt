@@ -2,6 +2,7 @@ package dev.brahmkshatriya.echo.extension.ytm
 
 import dev.brahmkshatriya.echo.dsl.EchoScope
 import dev.brahmkshatriya.echo.models.FeedItem
+import dev.brahmkshatriya.echo.models.FeedPage
 import dev.brahmkshatriya.echo.models.QuickSearchItem
 import dev.brahmkshatriya.echo.models.Tab
 import dev.brahmkshatriya.echo.models.toFeedPage
@@ -20,8 +21,6 @@ private val SEARCH_TABS = listOf(
 
 internal fun EchoScope.ytmSearch(deps: YtmDeps) {
     val api = deps.api
-    val cache = deps.cache
-    val cacheJson = deps.cacheJson
     val suggestionPrefs = deps.suggestionPrefs
 
     search {
@@ -45,38 +44,50 @@ internal fun EchoScope.ytmSearch(deps: YtmDeps) {
                 if (query.trim().isEmpty()) emptyList() else SEARCH_TABS
             }
             page { tab, cursor ->
-                val queryText = query.trim()
-                if (queryText.isEmpty()) {
-                    // Empty search shows YouTube Music's Explore page (`FEmusic_explore`),
-                    // matching music.youtube.com/explore.
-                    val root = if (cursor != null) {
-                        api.browse(continuation = cursor)
-                    } else {
-                        cachedJsonObject(
-                            cache, cacheJson, "explore:FEmusic_explore", TTL_HOME_MS, api.isAuthenticated,
-                        ) {
-                            api.browse(browseId = "FEmusic_explore")
-                        }
-                    }
-                    if (cursor != null && !hasTrackListEnvelope(root)) {
-                        return@page emptyList<FeedItem>().toFeedPage(nextCursor = null)
-                    }
-                    return@page parseBrowseFeedPage(root)
-                }
-                val root = if (cursor != null) {
-                    // Continuation pages name no query; keep them anonymous.
-                    api.search(continuation = cursor, anonymous = true)
-                } else {
-                    // The user explicitly submitted this query, so it may carry the account.
-                    val params = tab?.extras?.get("params").orEmpty()
-                    cachedJsonObject(cache, cacheJson, "search:$queryText:$params", TTL_SEARCH_MS, api.isAuthenticated) {
-                        api.search(query = queryText, params = tab?.extras?.get("params"))
-                    }
-                }
-                parseSearchPage(root)
+                loadSearchFeedPage(deps, query, tab, cursor)
             }
         }
     }
+}
+
+private suspend fun loadSearchFeedPage(
+    deps: YtmDeps,
+    query: String,
+    tab: Tab?,
+    cursor: String?,
+): FeedPage<FeedItem> {
+    val api = deps.api
+    val cache = deps.cache
+    val cacheJson = deps.cacheJson
+    val queryText = query.trim()
+    if (queryText.isEmpty()) {
+        // Empty search shows YouTube Music's Explore page (`FEmusic_explore`),
+        // matching music.youtube.com/explore.
+        val root = if (cursor != null) {
+            api.browse(continuation = cursor)
+        } else {
+            cachedRawJsonObject(
+                cache, cacheJson, "explore:FEmusic_explore", TTL_HOME_MS, api.isAuthenticated,
+            ) {
+                api.browseRaw(browseId = "FEmusic_explore")
+            }
+        }
+        if (cursor != null && !hasTrackListEnvelope(root)) {
+            return emptyList<FeedItem>().toFeedPage(nextCursor = null)
+        }
+        return parseBrowseFeedPage(root)
+    }
+    val root = if (cursor != null) {
+        // Continuation pages name no query; keep them anonymous.
+        api.search(continuation = cursor, anonymous = true)
+    } else {
+        // The user explicitly submitted this query, so it may carry the account.
+        val params = tab?.extras?.get("params").orEmpty()
+        cachedRawJsonObject(cache, cacheJson, "search:$queryText:$params", TTL_SEARCH_MS, api.isAuthenticated) {
+            api.searchRaw(query = queryText, params = tab?.extras?.get("params"))
+        }
+    }
+    return parseSearchPage(root)
 }
 
 internal object YtmSearchParams {

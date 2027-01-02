@@ -358,10 +358,10 @@ internal suspend fun fetchWatchNextCached(
     json: Json,
     videoId: String,
 ): JsonObject = api.coalesceWatchNext("next:$videoId:${api.isAuthenticated}") {
-    cachedJsonObject(
+    cachedRawJsonObject(
         cache, json, "next:$videoId", TTL_BROWSE_MS, api.isAuthenticated,
     ) {
-        api.next(videoId = videoId, playlistId = "RDAMVM$videoId")
+        api.nextRaw(videoId = videoId, playlistId = "RDAMVM$videoId")
     }
 }
 
@@ -378,8 +378,8 @@ internal suspend fun albumRadioSeed(
     // Deliberately un-caught: a failed browse (HTTP, auth, shape) must reach the user with its
     // own reason instead of collapsing into a generic "failed to seed".
     val root = if (cache != null && cacheJson != null) {
-        cachedJsonObject(cache, cacheJson, "album:${album.id}", TTL_BROWSE_MS, api.isAuthenticated) {
-            api.browse(browseId = album.id)
+        cachedRawJsonObject(cache, cacheJson, "album:${album.id}", TTL_BROWSE_MS, api.isAuthenticated) {
+            api.browseRaw(browseId = album.id)
         }
     } else {
         api.browse(browseId = album.id)
@@ -415,8 +415,8 @@ internal suspend fun artistRadioSeed(
         )
     }
     val root = if (cache != null && cacheJson != null) {
-        cachedJsonObject(cache, cacheJson, "artist:${artist.id}", TTL_BROWSE_MS, api.isAuthenticated) {
-            api.browse(browseId = artist.id)
+        cachedRawJsonObject(cache, cacheJson, "artist:${artist.id}", TTL_BROWSE_MS, api.isAuthenticated) {
+            api.browseRaw(browseId = artist.id)
         }
     } else {
         api.browse(browseId = artist.id)

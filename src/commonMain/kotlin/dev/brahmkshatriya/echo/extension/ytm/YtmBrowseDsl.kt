@@ -6,6 +6,7 @@ import dev.brahmkshatriya.echo.models.FeedButtons
 import dev.brahmkshatriya.echo.models.FeedItem
 import dev.brahmkshatriya.echo.models.FeedPage
 import dev.brahmkshatriya.echo.models.Tab
+import dev.brahmkshatriya.echo.models.Track
 import dev.brahmkshatriya.echo.models.asException
 import dev.brahmkshatriya.echo.models.toFeedPage
 import kotlinx.coroutines.CancellationException
@@ -71,10 +72,10 @@ internal fun EchoScope.ytmHome(deps: YtmDeps) {
                         refreshAccountSubscriptionStatus(api, accounts, logger)
                     }
                 }
-                val root = cachedJsonObject(
+                val root = cachedRawJsonObject(
                     cache, cacheJson, "home:FEmusic_home:", TTL_HOME_MS, api.isAuthenticated,
                 ) {
-                    api.browse(browseId = "FEmusic_home")
+                    api.browseRaw(browseId = "FEmusic_home")
                 }
                 deps.pendingHomeRoot = root
                 val chips = try {
@@ -87,42 +88,50 @@ internal fun EchoScope.ytmHome(deps: YtmDeps) {
                 buildHomeTabs(chips)
             }
             page { tab, cursor ->
-                val browseId = tab?.extras?.get("browseId") ?: "FEmusic_home"
-                val params = tab?.extras?.get("params")
-                val isDefaultHome = cursor == null && (tab == null || tab.id == TAB_HOME_ALL_ID) && params.isNullOrBlank()
-                val root = when {
-                    cursor != null -> api.browse(continuation = cursor)
-                    isDefaultHome && deps.pendingHomeRoot != null -> {
-                        val pending = deps.pendingHomeRoot!!
-                        deps.pendingHomeRoot = null
-                        pending
-                    }
-                    else -> cachedJsonObject(
-                        cache, cacheJson, "home:$browseId:${params.orEmpty()}", TTL_HOME_MS, api.isAuthenticated,
-                    ) {
-                        api.browse(browseId = browseId, params = params)
-                    }
-                }
-                // Tabs are provided up front by tabs { ... }; keep page.tabs null so switching chips
-                // never clobbers the top chip bar. On continuation EOF YouTube may return a bare
-                // responseContext with no contents envelope; finish pagination cleanly.
-                if (cursor != null && !hasTrackListEnvelope(root)) {
-                    return@page emptyList<FeedItem>().toFeedPage(nextCursor = null)
-                }
-                val page = parseHomePage(root, isFirstPage = false)
-                if (cursor == null && browseId == "FEmusic_home") {
-                    hydrateInitialHomePage(page) { cont ->
-                        cachedJsonObject(
-                            cache, cacheJson, "home-cont:$browseId:${params.orEmpty()}:$cont",
-                            TTL_HOME_MS, api.isAuthenticated,
-                        ) {
-                            api.browse(continuation = cont)
-                        }
-                    }
-                } else {
-                    page
-                }
+                loadHomePage(deps, tab, cursor)
             }
+        }
+    }
+}
+
+private suspend fun loadHomePage(
+    deps: YtmDeps,
+    tab: Tab?,
+    cursor: String?,
+): FeedPage<FeedItem> {
+    val api = deps.api
+    val cache = deps.cache
+    val cacheJson = deps.cacheJson
+    val browseId = tab?.extras?.get("browseId") ?: "FEmusic_home"
+    val params = tab?.extras?.get("params")
+    val isDefaultHome = cursor == null && (tab == null || tab.id == TAB_HOME_ALL_ID) && params.isNullOrBlank()
+    val root = when {
+        cursor != null -> api.browse(continuation = cursor)
+        isDefaultHome && deps.pendingHomeRoot != null -> {
+            val pending = deps.pendingHomeRoot!!
+            deps.pendingHomeRoot = null
+            pending
+        }
+        else -> cachedRawJsonObject(
+            cache, cacheJson, "home:$browseId:${params.orEmpty()}", TTL_HOME_MS, api.isAuthenticated,
+        ) {
+            api.browseRaw(browseId = browseId, params = params)
+        }
+    }
+    // Tabs are provided up front by tabs { ... }; keep page.tabs null so switching chips
+    // never clobbers the top chip bar. On continuation EOF YouTube may return a bare
+    // responseContext with no contents envelope; finish pagination cleanly.
+    if (cursor != null && !hasTrackListEnvelope(root)) {
+        return emptyList<FeedItem>().toFeedPage(nextCursor = null)
+    }
+    val page = parseHomePage(root, isFirstPage = false)
+    if (cursor != null || browseId != "FEmusic_home") return page
+    return hydrateInitialHomePage(page) { cont ->
+        cachedRawJsonObject(
+            cache, cacheJson, "home-cont:$browseId:${params.orEmpty()}:$cont",
+            TTL_HOME_MS, api.isAuthenticated,
+        ) {
+            api.browseRaw(continuation = cont)
         }
     }
 }
@@ -166,8 +175,8 @@ internal fun EchoScope.ytmLibrary(deps: YtmDeps) {
                 val root = if (cursor != null) {
                     api.browse(continuation = cursor)
                 } else {
-                    cachedJsonObject(cache, cacheJson, "library:$browseId", TTL_LIBRARY_MS, api.isAuthenticated) {
-                        api.browse(browseId = browseId)
+                    cachedRawJsonObject(cache, cacheJson, "library:$browseId", TTL_LIBRARY_MS, api.isAuthenticated) {
+                        api.browseRaw(browseId = browseId)
                     }
                 }
                 val page = parseBrowseFeedPage(root)
@@ -203,13 +212,14 @@ internal fun EchoScope.ytmDynamicFeeds(deps: YtmDeps) {
                 val root = if (cursor != null) {
                     api.browse(continuation = cursor)
                 } else {
-                    cachedJsonObject(
+                    cachedRawJsonObject(
                         cache, cacheJson, "feed:$browseId:${params.orEmpty()}", TTL_BROWSE_MS, api.isAuthenticated,
                     ) {
-                        api.browse(browseId = browseId, params = params)
+                        api.browseRaw(browseId = browseId, params = params)
                     }
                 }
-                parseBrowseFeedPage(root)
+                val preferWide = ref.extras["preferWide"] == "true"
+                parseBrowseFeedPage(root, preferWideVideos = preferWide)
             }
         }
     }
@@ -217,23 +227,63 @@ internal fun EchoScope.ytmDynamicFeeds(deps: YtmDeps) {
 
 /**
  * Parses a browse response that may be either a single-column feed page (Home, Explore, Charts,
- * Moods & Genres, New Releases, Artist Discography) or a two-column playlist/track shelf page
- * (such as "More" on Explore's Trending, Artist's "Top songs" / "Videos", or Liked Songs).
+ * Moods & Genres, New Releases, Artist Discography) or a playlist/track shelf page (either
+ * two-column or single-column `musicPlaylistShelfRenderer`, such as "More" on Explore's Trending,
+ * Artist's "Top songs" / "Videos", or Liked Songs).
  */
-internal fun parseBrowseFeedPage(root: JsonObject) =
-    if (isTwoColumnTrackListResponse(root)) {
-        parseListTracks(root).mapItems(FeedItem::Media).copy(
-            buttons = FeedButtons(showPlayAndShuffle = true),
-        )
+internal fun parseBrowseFeedPage(
+    root: JsonObject,
+    preferWideVideos: Boolean = false,
+) = if (isTwoColumnTrackListResponse(root)) {
+    val trackPage = parseListTracks(root)
+    val mapped = if (preferWideVideos) {
+        trackPage.mapItems { track ->
+            val adjusted = if (track.type == Track.Type.VideoSong) {
+                track.copy(type = Track.Type.HorizontalVideo)
+            } else {
+                track
+            }
+            FeedItem.Media(adjusted)
+        }
     } else {
-        parseHomePage(root, isFirstPage = false)
+        trackPage.mapItems(FeedItem::Media)
     }
+    mapped.copy(buttons = FeedButtons(showPlayAndShuffle = true))
+} else {
+    parseHomePage(root, isFirstPage = false)
+}
 
-internal fun isTwoColumnTrackListResponse(root: JsonObject): Boolean =
-    root.obj("contents")?.containsKey("twoColumnBrowseResultsRenderer") == true ||
-        root.obj("continuationContents")?.containsKey("musicPlaylistShelfContinuation") == true ||
-        root.obj("continuationContents")?.containsKey("musicShelfContinuation") == true ||
-        root.containsKey("onResponseReceivedActions") ||
-        root.containsKey("onResponseReceivedEndpoints")
+internal fun isTwoColumnTrackListResponse(root: JsonObject): Boolean {
+    if (root.obj("contents")?.containsKey("twoColumnBrowseResultsRenderer") == true) return true
+    if (root.obj("continuationContents")?.containsKey("musicPlaylistShelfContinuation") == true) return true
+    if (root.obj("continuationContents")?.containsKey("musicShelfContinuation") == true) return true
+    if (hasSingleColumnPlaylistShelf(root)) return true
+    val actions = root.arr("onResponseReceivedActions") ?: root.arr("onResponseReceivedEndpoints")
+    if (actions != null) {
+        val contItems = actions.firstNotNullOfOrNull { el ->
+            el.asObj()?.obj("appendContinuationItemsAction")?.arr("continuationItems")
+        }
+        val first = contItems?.firstOrNull()?.asObj()
+        if (first == null ||
+            first.containsKey("musicResponsiveListItemRenderer") ||
+            first.containsKey("musicMultiRowListItemRenderer")
+        ) {
+            return true
+        }
+    }
+    return false
+}
+
+private fun hasSingleColumnPlaylistShelf(root: JsonObject): Boolean {
+    val tabs = root.obj("contents")
+        ?.obj("singleColumnBrowseResultsRenderer")
+        ?.arr("tabs") ?: return false
+    val selected = tabs.firstOrNull { it.asObj()?.obj("tabRenderer")?.bool("selected") == true }
+        ?.asObj()?.obj("tabRenderer")
+        ?: tabs.firstOrNull()?.asObj()?.obj("tabRenderer")
+        ?: return false
+    val contents = selected.obj("content")?.obj("sectionListRenderer")?.arr("contents") ?: return false
+    return contents.any { it.asObj()?.containsKey("musicPlaylistShelfRenderer") == true }
+}
 
 

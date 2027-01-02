@@ -438,9 +438,18 @@ internal fun collectFeedTracks(page: FeedPage<FeedItem>): List<Track> {
     val out = mutableListOf<Track>()
     fun collect(item: FeedItem) {
         when (item) {
-            is FeedItem.Media -> (item.item as? Track)?.let { out += it }
-            is FeedItem.Section -> out += item.items.filterIsInstance<Track>()
-            is FeedItem.TrackList -> out += item.tracks
+            is FeedItem.Media -> {
+                (item.item as? Track)?.let { out += it }
+                if (item.tracks.isNotEmpty()) out += item.tracks
+            }
+            is FeedItem.Section -> {
+                for (card in item.items) {
+                    if (card is FeedItem.Media) {
+                        (card.item as? Track)?.let { out += it }
+                        if (card.tracks.isNotEmpty()) out += card.tracks
+                    }
+                }
+            }
             else -> Unit
         }
     }
@@ -500,7 +509,7 @@ internal fun mapVideoType(musicVideoType: String?): Track.Type = when (musicVide
     "MUSIC_VIDEO_TYPE_UGC",
     "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC",
     -> Track.Type.VideoSong
-    "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" -> Track.Type.Podcast
+    "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" -> Track.Type.Episode
     else -> Track.Type.Song
 }
 

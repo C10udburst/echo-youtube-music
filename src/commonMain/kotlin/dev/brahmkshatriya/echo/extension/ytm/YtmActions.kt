@@ -16,7 +16,7 @@ import kotlinx.serialization.json.putJsonObject
 
 // YouTube Music write endpoints (per limusic context/01: SAPISIDHASH-gated, cookie required).
 
-internal suspend fun InnerTubeClient.requireSignedIn(action: String) {
+internal fun InnerTubeClient.requireSignedIn(action: String) {
     if (!isAuthenticated) {
         throw EchoError.LoginRequired.asException("Sign in to YouTube Music to $action")
     }
@@ -80,8 +80,21 @@ internal fun MediaItem.withExtraState(extra: Map<String, String>): MediaItem = w
 }
 
 internal fun FeedItem.withExtraState(extra: Map<String, String>): FeedItem = when (this) {
-    is FeedItem.Media -> FeedItem.Media(item.withExtraState(extra))
-    is FeedItem.Section -> copy(items = items.map { it.withExtraState(extra) })
-    is FeedItem.TrackList -> copy(tracks = tracks.map { it.copy(extras = it.extras + extra) })
+    is FeedItem.Media -> copy(
+        item = item.withExtraState(extra),
+        tracks = tracks.map { it.copy(extras = it.extras + extra) },
+    )
+    is FeedItem.Section -> copy(
+        items = items.map { card ->
+            if (card is FeedItem.Media) {
+                card.copy(
+                    item = card.item.withExtraState(extra),
+                    tracks = card.tracks.map { it.copy(extras = it.extras + extra) },
+                )
+            } else {
+                card
+            }
+        },
+    )
     else -> this
 }
