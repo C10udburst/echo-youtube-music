@@ -146,6 +146,8 @@ internal fun EchoScope.ytmTracker(deps: YtmDeps) {
     }
 }
 
+private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[A-Za-z0-9_-]{11}$")
+
 internal fun EchoScope.ytmLyrics(deps: YtmDeps) {
     val api = deps.api
     val cache = deps.cache
@@ -155,6 +157,11 @@ internal fun EchoScope.ytmLyrics(deps: YtmDeps) {
 
     lyrics {
         forTrack { t, _ ->
+            // Ignore tracks from foreign extensions (e.g. SoundCloud numeric IDs) that are not
+            // valid 11-character YouTube video IDs.
+            if (!YOUTUBE_VIDEO_ID_REGEX.matches(t.id)) {
+                return@forTrack emptyList<Lyrics>().toFeedPage()
+            }
             // Cache the lyrics-tab lookup (including "no lyrics" results)
             // so reopening lyrics does not trigger a full next() request each time.
             val cacheKey = "lyrics-id:${t.id}"
@@ -182,8 +189,8 @@ internal fun EchoScope.ytmLyrics(deps: YtmDeps) {
             // Only IOS_MUSIC returns time-synced lyrics (timedLyricsModel); if that
             // profile fails or returns nothing, plain WEB_REMIX lyrics still work.
             val synced = runCatching {
-                val iosRoot = cachedJsonObject(cache, cacheJson, "lyrics-ios:${lyr.id}", TTL_LYRICS_MS, api.isAuthenticated) {
-                    api.browse(browseId = lyr.id, profile = YtmClients.IOS_MUSIC)
+                val iosRoot = cachedRawJsonObject(cache, cacheJson, "lyrics-ios:${lyr.id}", TTL_LYRICS_MS, api.isAuthenticated) {
+                    api.browseRaw(browseId = lyr.id, profile = YtmClients.IOS_MUSIC)
                 }
                 extractSyncedLyrics(iosRoot)
             }.getOrNull()
@@ -209,8 +216,8 @@ internal fun EchoScope.ytmLyrics(deps: YtmDeps) {
                     return@load lyr.copy(subtitle = caption.second, content = caption.first)
                 }
             }
-            val browseRoot = cachedJsonObject(cache, cacheJson, "lyrics-web:${lyr.id}", TTL_LYRICS_MS, api.isAuthenticated) {
-                api.browse(browseId = lyr.id)
+            val browseRoot = cachedRawJsonObject(cache, cacheJson, "lyrics-web:${lyr.id}", TTL_LYRICS_MS, api.isAuthenticated) {
+                api.browseRaw(browseId = lyr.id)
             }
             val text = extractLyricsText(browseRoot)
                 ?: return@load lyr

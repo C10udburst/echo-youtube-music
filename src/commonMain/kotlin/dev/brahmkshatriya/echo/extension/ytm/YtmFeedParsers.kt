@@ -1,15 +1,18 @@
 package dev.brahmkshatriya.echo.extension.ytm
 
 import dev.brahmkshatriya.echo.models.Album
-import dev.brahmkshatriya.echo.models.CategoryColor
+import dev.brahmkshatriya.echo.models.CardColor
 import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.FeedItem
 import dev.brahmkshatriya.echo.models.FeedPage
 import dev.brahmkshatriya.echo.models.FeedRef
 import dev.brahmkshatriya.echo.models.ImageSource
+import dev.brahmkshatriya.echo.models.MediaCardStyle
 import dev.brahmkshatriya.echo.models.MediaItem
+import dev.brahmkshatriya.echo.models.MediaList
 import dev.brahmkshatriya.echo.models.PartialDate
 import dev.brahmkshatriya.echo.models.QuickSearchItem
+import dev.brahmkshatriya.echo.models.SectionLayout
 import dev.brahmkshatriya.echo.models.Tab
 import dev.brahmkshatriya.echo.models.Track
 import dev.brahmkshatriya.echo.models.album
@@ -17,6 +20,7 @@ import dev.brahmkshatriya.echo.models.artist
 import dev.brahmkshatriya.echo.models.asException
 import dev.brahmkshatriya.echo.models.playlist
 import dev.brahmkshatriya.echo.models.toFeedPage
+import dev.brahmkshatriya.echo.models.toSection
 import dev.brahmkshatriya.echo.models.track
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -262,12 +266,18 @@ internal fun parseSearchPage(root: JsonObject): FeedPage<FeedItem> {
 internal fun parseSections(contents: JsonArray?): List<FeedItem> {
     if (contents == null) return emptyList()
     val result = mutableListOf<FeedItem>()
-    for ((index, el) in contents.withIndex()) {
-        val obj = el.asObj() ?: continue
+    for ((index, value) in contents.withIndex()) {
+        val obj = value.asObj() ?: continue
         obj.obj("musicCarouselShelfRenderer")?.let { shelf ->
             parseCarouselShelf(shelf, index)?.let { result += it }
         }
+        obj.obj("musicGridCarouselShelfViewModel")?.let { shelf ->
+            parseGridCarouselShelf(shelf, index)?.let { result += it }
+        }
         obj.obj("musicShelfRenderer")?.let { shelf ->
+            result += parseMusicShelf(shelf, index)
+        }
+        obj.obj("musicPlaylistShelfRenderer")?.let { shelf ->
             result += parseMusicShelf(shelf, index)
         }
         obj.obj("gridRenderer")?.let { grid ->
@@ -312,17 +322,18 @@ private fun parseCarouselShelf(shelf: JsonObject, index: Int): FeedItem? {
     )
     val id = moreRef?.id ?: "carousel_$index:${title.hashCode()}"
 
-    // 1. Moods & genres / navigation button carousels -> FeedItem.Categories
+    val numPerColumn = (shelf.int("numItemsPerColumn") ?: 1).coerceIn(1, 4)
+
+    // 1. Moods & genres / navigation button carousels -> unified FeedItem.Section
     val categories = rawContents.mapNotNull { itemEl ->
         itemEl.asObj()?.obj("musicNavigationButtonRenderer")?.let(::parseNavigationButton)
     }
     if (categories.isNotEmpty()) {
-        return FeedItem.Categories(
+        return categories.toSection(
             id = id,
             title = title,
             subtitle = strapline,
-            layout = FeedItem.Layout.Horizontal,
-            categories = categories,
+            layout = SectionLayout.Horizontal(rows = numPerColumn),
             more = moreRef,
         )
     }
@@ -333,6 +344,7 @@ private fun parseCarouselShelf(shelf: JsonObject, index: Int): FeedItem? {
     val shelfItems = rawContents.mapNotNull { itemEl ->
         val itemObj = itemEl.asObj() ?: return@mapNotNull null
         itemObj.obj("musicTwoRowItemRenderer")?.let(::parseTwoRowItem)
+            ?: itemObj.obj("lockupViewModel")?.let(::parseLockupViewModel)
             ?: itemObj.obj("musicResponsiveListItemRenderer")?.let {
                 hasStackedRowItems = true
                 parseResponsiveItem(it)
@@ -344,40 +356,89 @@ private fun parseCarouselShelf(shelf: JsonObject, index: Int): FeedItem? {
     }
     if (shelfItems.isEmpty()) return null
 
-    val numPerColumn = shelf.int("numItemsPerColumn") ?: 1
-    if (hasStackedRowItems || numPerColumn > 1) {
-        val tracks = shelfItems.filterIsInstance<Track>()
-        // Song mixes / Quick picks / Trending / Covers & remixes / Popular episodes:
-        // Echo renders TrackList(Horizontal) as a horizontal carousel of stacked compact
-        // track-row columns with a header play/shuffle action — matching music.youtube.com.
-        if (tracks.size == shelfItems.size) {
-            return FeedItem.TrackList(
-                id = id,
-                title = title,
-                subtitle = strapline,
-                layout = FeedItem.Layout.Horizontal,
-                tracks = tracks,
-                more = moreRef,
-            )
-        }
-        // Stacked non-track carousels (e.g. Charts "Top artists"): compact tile grid rows.
-        return FeedItem.Section(
+    val tracks = shelfItems.filterIsInstance<Track>()
+    val allTracks = tracks.size == shelfItems.size
+    // Podcast episodes & widescreen videos render as a single-row 16:9 video carousel
+    // rather than stacked compact song rows; tag their "more" feed so wide video layout carries over.
+    if (allTracks && tracks.count { it.type == Track.Type.Episode || it.type == Track.Type.HorizontalVideo } * 2 >= tracks.size) {
+        val wideMoreRef = moreRef?.copy(extras = moreRef.extras + ("preferWide" to "true"))
+        return tracks.toSection(
             id = id,
             title = title,
             subtitle = strapline,
-            layout = FeedItem.Layout.Grid,
-            items = shelfItems,
+            layout = SectionLayout.Horizontal(rows = 1),
+            more = wideMoreRef,
+        )
+    }
+
+    if (hasStackedRowItems || numPerColumn > 1) {
+        val rows = if (numPerColumn > 1) numPerColumn else 4
+        // Song mixes / Quick picks / Trending / Covers & remixes:
+        // Multi-row Horizontal(rows = 3..4) auto-detects compact Row columns with header shuffle.
+        if (allTracks) {
+            return tracks.toSection(
+                id = id,
+                title = title,
+                subtitle = strapline,
+                layout = SectionLayout.Horizontal(rows = rows),
+                more = moreRef,
+            )
+        }
+        return shelfItems.toSection(
+            id = id,
+            title = title,
+            subtitle = strapline,
+            style = MediaCardStyle.Row,
+            layout = SectionLayout.Horizontal(rows = rows),
             more = moreRef,
         )
     }
 
-    // 3. Standard two-row card carousels (India's biggest hits, Cosy season, Albums, etc.)
-    return FeedItem.Section(
+    // 3. Standard card carousels (Listen again, Forgotten favorites 16:9 videos, Albums, etc.)
+    // Auto-detects Wide for 16:9 videos, Square for albums/playlists/songs, circle for artists.
+    return shelfItems.toSection(
         id = id,
         title = title,
         subtitle = strapline,
-        layout = FeedItem.Layout.Horizontal,
-        items = shelfItems,
+        layout = SectionLayout.Horizontal(),
+        more = moreRef,
+    )
+}
+
+private fun parseGridCarouselShelf(shelf: JsonObject, index: Int): FeedItem? {
+    val header = shelf.obj("header")?.obj("sectionHeaderViewModel")
+    val title = header?.obj("headline")?.str("content")?.takeIf { it.isNotBlank() }
+        ?: extractText(header?.obj("headline"))
+        ?: return null
+    val strapline = header?.obj("strapline")?.str("content")?.takeIf { it.isNotBlank() }
+        ?: header?.obj("subtitle")?.str("content")?.takeIf { it.isNotBlank() }
+    val rawContents = shelf.arr("contents") ?: return null
+
+    val moreBrowse = shelf.obj("headerTrailingButton")?.obj("buttonViewModel")
+        ?.obj("onTap")?.obj("innertubeCommand")?.obj("browseEndpoint")
+        ?: header?.obj("headerTrailingButton")?.obj("buttonViewModel")
+            ?.obj("onTap")?.obj("innertubeCommand")?.obj("browseEndpoint")
+        ?: header?.obj("rendererContext")?.obj("commandContext")
+            ?.obj("onTap")?.obj("innertubeCommand")?.obj("browseEndpoint")
+    val moreRef = extractBrowseFeedRef(moreBrowse, title)
+    val id = moreRef?.id ?: "grid_carousel_$index:${title.hashCode()}"
+
+    val shelfItems = rawContents.mapNotNull { itemEl ->
+        val itemObj = itemEl.asObj() ?: return@mapNotNull null
+        itemObj.obj("lockupViewModel")?.let(::parseLockupViewModel)
+            ?: itemObj.obj("musicTwoRowItemRenderer")?.let(::parseTwoRowItem)
+            ?: itemObj.obj("musicResponsiveListItemRenderer")?.let(::parseResponsiveItem)
+            ?: itemObj.obj("musicMultiRowListItemRenderer")?.let(::parseMultiRowItem)
+    }
+    if (shelfItems.isEmpty()) return null
+
+    // Speed dial: 3-row horizontal full-bleed square tiles with cover-derived gradient scrim.
+    return shelfItems.toSection(
+        id = id,
+        title = title,
+        subtitle = strapline,
+        style = MediaCardStyle.Tile,
+        layout = SectionLayout.Horizontal(rows = 3),
         more = moreRef,
     )
 }
@@ -393,7 +454,7 @@ private fun parseMusicShelf(shelf: JsonObject, index: Int): List<FeedItem> {
     if (shelfItems.isEmpty()) return emptyList()
 
     if (title == null) {
-        return shelfItems.map(FeedItem::Media)
+        return shelfItems.map { FeedItem.Media(it) }
     }
 
     val moreRef = extractBrowseFeedRef(
@@ -403,30 +464,14 @@ private fun parseMusicShelf(shelf: JsonObject, index: Int): List<FeedItem> {
         title,
     )
     val id = moreRef?.id ?: "shelf_$index:${title.hashCode()}"
-    val tracks = shelfItems.filterIsInstance<Track>()
-    return if (tracks.size == shelfItems.size) {
-        // Vertical song shelves (Artist "Top songs", Search "Songs") render as TrackList(Grid)
-        // — numbered vertical rows on compact screens and compact track grids on wide screens.
-        listOf(
-            FeedItem.TrackList(
-                id = id,
-                title = title,
-                layout = FeedItem.Layout.Grid,
-                tracks = tracks,
-                more = moreRef,
-            ),
-        )
-    } else {
-        listOf(
-            FeedItem.Section(
-                id = id,
-                title = title,
-                layout = FeedItem.Layout.Grid,
-                items = shelfItems,
-                more = moreRef,
-            ),
-        )
-    }
+    return listOf(
+        shelfItems.toSection(
+            id = id,
+            title = title,
+            layout = SectionLayout.Vertical,
+            more = moreRef,
+        ),
+    )
 }
 
 private fun parseGridShelf(grid: JsonObject, index: Int): List<FeedItem> {
@@ -439,11 +484,10 @@ private fun parseGridShelf(grid: JsonObject, index: Int): List<FeedItem> {
     }
     if (categories.isNotEmpty()) {
         return listOf(
-            FeedItem.Categories(
+            categories.toSection(
                 id = "grid_cats_$index:${(title ?: "nav").hashCode()}",
                 title = title.orEmpty(),
-                layout = FeedItem.Layout.Grid,
-                categories = categories,
+                layout = SectionLayout.Grid,
             ),
         )
     }
@@ -451,34 +495,22 @@ private fun parseGridShelf(grid: JsonObject, index: Int): List<FeedItem> {
     val gridItems = rawItems.mapNotNull { itemEl ->
         val itemObj = itemEl.asObj() ?: return@mapNotNull null
         itemObj.obj("musicTwoRowItemRenderer")?.let(::parseTwoRowItem)
+            ?: itemObj.obj("lockupViewModel")?.let(::parseLockupViewModel)
             ?: itemObj.obj("musicResponsiveListItemRenderer")?.let(::parseResponsiveItem)
             ?: itemObj.obj("musicMultiRowListItemRenderer")?.let(::parseMultiRowItem)
     }
     if (gridItems.isEmpty()) return emptyList()
 
     if (title == null) {
-        return gridItems.map(FeedItem::Media)
+        return gridItems.map { FeedItem.Media(it) }
     }
-    val tracks = gridItems.filterIsInstance<Track>()
-    return if (tracks.size == gridItems.size) {
-        listOf(
-            FeedItem.TrackList(
-                id = "grid_$index:${title.hashCode()}",
-                title = title,
-                layout = FeedItem.Layout.Grid,
-                tracks = tracks,
-            ),
-        )
-    } else {
-        listOf(
-            FeedItem.Section(
-                id = "grid_$index:${title.hashCode()}",
-                title = title,
-                layout = FeedItem.Layout.Grid,
-                items = gridItems,
-            ),
-        )
-    }
+    return listOf(
+        gridItems.toSection(
+            id = "grid_$index:${title.hashCode()}",
+            title = title,
+            layout = SectionLayout.Grid,
+        ),
+    )
 }
 
 private fun parseCardShelf(card: JsonObject, index: Int): List<FeedItem> {
@@ -490,12 +522,6 @@ private fun parseCardShelf(card: JsonObject, index: Int): List<FeedItem> {
         ?: card.obj("onTap")
     val topItem = parseEndpointToItem(nav, title, extractText(card.obj("subtitle")), thumb)
 
-    val out = mutableListOf<FeedItem>()
-    if (topItem != null) {
-        out += FeedItem.Header(id = "card_hdr_$index:${title.hashCode()}", title = headerTitle)
-        out += FeedItem.Media(topItem)
-    }
-
     var nestedTitle: String? = null
     val nested = mutableListOf<MediaItem>()
     card.arr("contents")?.forEach { el ->
@@ -506,24 +532,36 @@ private fun parseCardShelf(card: JsonObject, index: Int): List<FeedItem> {
         itemObj.obj("musicResponsiveListItemRenderer")?.let(::parseResponsiveItem)?.let { nested += it }
         itemObj.obj("musicMultiRowListItemRenderer")?.let(::parseMultiRowItem)?.let { nested += it }
     }
+
+    val out = mutableListOf<FeedItem>()
+    val nestedTracks = nested.filterIsInstance<Track>()
+    if (topItem is MediaList && nested.isNotEmpty() && nestedTracks.size == nested.size) {
+        // Carded List: top album/playlist result with its tracks embedded right inside the card.
+        out += FeedItem.Media(
+            item = topItem,
+            style = MediaCardStyle.Rich,
+            kicker = headerTitle,
+            tracks = nestedTracks,
+        )
+        return out
+    }
+
+    if (topItem != null) {
+        out += FeedItem.Media(
+            item = topItem,
+            style = MediaCardStyle.Rich,
+            kicker = headerTitle,
+        )
+    }
+
     if (nested.isNotEmpty()) {
-        val tracks = nested.filterIsInstance<Track>()
         val sectionTitle = nestedTitle ?: if (topItem == null) headerTitle else "More"
-        if (tracks.size == nested.size) {
-            out += FeedItem.TrackList(
-                id = "top_result_$index:${title.hashCode()}",
-                title = sectionTitle,
-                layout = FeedItem.Layout.Grid,
-                tracks = tracks,
-            )
-        } else {
-            out += FeedItem.Section(
-                id = "top_result_$index:${title.hashCode()}",
-                title = sectionTitle,
-                layout = FeedItem.Layout.Grid,
-                items = nested,
-            )
-        }
+        out += nested.toSection(
+            id = "top_result_$index:${title.hashCode()}",
+            title = sectionTitle,
+            style = MediaCardStyle.Row,
+            layout = SectionLayout.Vertical,
+        )
     }
     return out
 }
@@ -535,7 +573,9 @@ private fun parseItemSection(section: JsonObject): List<FeedItem> {
         val obj = el.asObj() ?: continue
         if (
             obj.containsKey("musicCarouselShelfRenderer") ||
+            obj.containsKey("musicGridCarouselShelfViewModel") ||
             obj.containsKey("musicShelfRenderer") ||
+            obj.containsKey("musicPlaylistShelfRenderer") ||
             obj.containsKey("gridRenderer") ||
             obj.containsKey("musicCardShelfRenderer")
         ) {
@@ -543,6 +583,7 @@ private fun parseItemSection(section: JsonObject): List<FeedItem> {
         } else {
             val media = obj.obj("musicResponsiveListItemRenderer")?.let(::parseResponsiveItem)
                 ?: obj.obj("musicTwoRowItemRenderer")?.let(::parseTwoRowItem)
+                ?: obj.obj("lockupViewModel")?.let(::parseLockupViewModel)
                 ?: obj.obj("musicMultiRowListItemRenderer")?.let(::parseMultiRowItem)
             if (media != null) out += FeedItem.Media(media)
         }
@@ -569,11 +610,11 @@ internal fun parseNavigationButton(obj: JsonObject): FeedItem.Category? {
     )
 }
 
-internal fun parseStripeColor(argb: Long?): CategoryColor {
-    if (argb == null || argb == 0L) return CategoryColor.None
+internal fun parseStripeColor(argb: Long?): CardColor {
+    if (argb == null || argb == 0L) return CardColor.None
     val rgb = argb and 0x00FFFFFFL
     val hex = rgb.toString(16).uppercase().padStart(6, '0')
-    return CategoryColor.Custom("#$hex")
+    return CardColor.Custom("#$hex")
 }
 
 private fun extractBrowseFeedRef(browseEndpoint: JsonObject?, title: String): FeedRef? {
@@ -722,6 +763,109 @@ internal fun parseTwoRowItem(obj: JsonObject): MediaItem? {
             cover = thumb
             this.artists = artists
             this.isExplicit = isExplicit
+            actions(*defaultContainerActions.toTypedArray())
+        }
+    }
+}
+
+private fun extractLockupSubtitle(metadata: JsonObject?): String? {
+    if (metadata == null) return null
+    val rows = metadata.obj("metadata")?.obj("contentMetadataViewModel")?.arr("metadataRows")
+    if (rows != null) {
+        val parts = buildList {
+            for (rowEl in rows) {
+                val rowParts = rowEl.asObj()?.arr("metadataParts") ?: continue
+                for (partEl in rowParts) {
+                    val text = partEl.asObj()?.obj("text")?.str("content")?.trim()
+                    if (!text.isNullOrBlank()) add(text)
+                }
+            }
+        }
+        if (parts.isNotEmpty()) return parts.joinToString(" • ")
+    }
+    return metadata.obj("subtitle")?.str("content")?.takeIf { it.isNotBlank() }
+}
+
+internal fun parseLockupViewModel(obj: JsonObject): MediaItem? {
+    val metadata = obj.obj("metadata")?.obj("lockupMetadataViewModel")
+    val title = metadata?.obj("title")?.str("content")?.takeIf { it.isNotBlank() }
+        ?: extractText(metadata?.obj("title"))
+        ?: return null
+    val subtitle = extractLockupSubtitle(metadata)
+    val thumb = extractBestThumbnail(obj.obj("contentImage"))
+    val command = obj.obj("rendererContext")?.obj("commandContext")
+        ?.obj("onTap")?.obj("innertubeCommand")
+        ?: obj.obj("onTap")?.obj("innertubeCommand")
+        ?: return null
+
+    command.obj("watchEndpoint")?.let { watchEndpoint ->
+        val videoId = watchEndpoint.str("videoId")?.takeIf { it.isNotBlank() }
+        val playlistId = watchEndpoint.str("playlistId")?.takeIf { it.isNotBlank() }
+        val params = watchEndpoint.str("params")?.takeIf { it.isNotBlank() }
+        if (videoId != null) {
+            val musicVideoType = watchEndpoint
+                .obj("watchEndpointMusicSupportedConfigs")
+                ?.obj("watchEndpointMusicConfig")
+                ?.str("musicVideoType")
+            val watchPlaylistId = playlistId?.takeIf { it.startsWith("RD") }
+            return track(videoId, title) {
+                type = mapVideoType(musicVideoType)
+                this.subtitle = subtitle
+                cover = thumb
+                extras {
+                    if (watchPlaylistId != null) put("radioPlaylistId", watchPlaylistId)
+                    if (params != null) put("radioParams", params)
+                }
+                actions(*defaultTrackActions.toTypedArray())
+            }
+        }
+        if (playlistId != null) {
+            return playlist(playlistId, title) {
+                this.subtitle = subtitle
+                cover = thumb
+                extras {
+                    put("isWatchPlaylist", "true")
+                    if (params != null) put("radioParams", params)
+                }
+                actions(*defaultContainerActions.toTypedArray())
+            }
+        }
+    }
+
+    command.obj("watchPlaylistEndpoint")?.let { watchPlaylist ->
+        val pid = watchPlaylist.str("playlistId")?.takeIf { it.isNotBlank() } ?: return null
+        val params = watchPlaylist.str("params")?.takeIf { it.isNotBlank() }
+        return playlist(pid, title) {
+            this.subtitle = subtitle
+            cover = thumb
+            extras {
+                put("isWatchPlaylist", "true")
+                if (params != null) put("radioParams", params)
+            }
+            actions(*defaultContainerActions.toTypedArray())
+        }
+    }
+
+    val browse = command.obj("browseEndpoint") ?: return null
+    val browseId = browse.str("browseId")?.takeIf { it.isNotBlank() } ?: return null
+    val pageType = browse.obj("browseEndpointContextSupportedConfigs")
+        ?.obj("browseEndpointContextMusicConfig")?.str("pageType")
+    return when {
+        pageType == "MUSIC_PAGE_TYPE_ALBUM" || browseId.startsWith("MPREb_") -> album(browseId, title) {
+            type = parseAlbumType(subtitle)
+            this.subtitle = subtitle
+            cover = thumb
+            releaseDate = extractYear(subtitle)?.let { PartialDate(it) }
+            actions(*defaultAlbumActions.toTypedArray())
+        }
+        pageType == "MUSIC_PAGE_TYPE_ARTIST" || browseId.startsWith("UC") -> artist(browseId, title) {
+            this.subtitle = subtitle
+            cover = thumb
+            actions(*defaultArtistActions.toTypedArray())
+        }
+        else -> playlist(browseId, title) {
+            this.subtitle = subtitle
+            cover = thumb
             actions(*defaultContainerActions.toTypedArray())
         }
     }

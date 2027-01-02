@@ -50,24 +50,43 @@ internal fun unescapeYtcfgString(raw: String): String {
     return withUnicode.replace("\\/", "/").replace("\\\\", "\\")
 }
 
+private fun findYtcfgMatch(html: String, anchor: String, regex: Regex): MatchResult? {
+    var from = 0
+    while (from < html.length) {
+        val idx = html.indexOf(anchor, from)
+        if (idx < 0) return null
+        val sliceEnd = minOf(html.length, idx + 512)
+        val match = regex.find(html.substring(idx, sliceEnd))
+        if (match != null) return match
+        from = idx + anchor.length
+    }
+    return null
+}
+
 internal fun parseWebConfig(html: String): YtmWebConfig {
-    val version = ytcfgClientVersionRegex.find(html)?.groupValues?.get(1)
+    val version = findYtcfgMatch(html, "\"INNERTUBE_CLIENT_VERSION\"", ytcfgClientVersionRegex)
+        ?.groupValues?.get(1)
         ?.let(::unescapeYtcfgString)
         ?.trim()
         ?.takeIf { it.isNotBlank() && it[0].isDigit() }
-    val visitor = ytcfgVisitorDataRegex.find(html)?.groupValues?.get(1)
+    val visitor = findYtcfgMatch(html, "\"VISITOR_DATA\"", ytcfgVisitorDataRegex)
+        ?.groupValues?.get(1)
         ?.let(::unescapeYtcfgString)
         ?.trim()
         ?.takeIf { it.isNotBlank() }
-    val delegated = ytcfgDelegatedSessionRegex.find(html)?.groupValues?.get(1)
+    val delegated = findYtcfgMatch(html, "\"DELEGATED_SESSION_ID\"", ytcfgDelegatedSessionRegex)
+        ?.groupValues?.get(1)
         ?.let(::unescapeYtcfgString)
         ?.trim()
         ?.takeIf { it.isNotBlank() }
-    val sessionIndexMatch = ytcfgSessionIndexRegex.find(html)
+    val sessionIndexMatch = findYtcfgMatch(html, "\"SESSION_INDEX\"", ytcfgSessionIndexRegex)
     val sessionIndex = sessionIndexMatch?.let { m ->
         m.groupValues[1].ifBlank { m.groupValues[2] }.trim().takeIf { it.isNotBlank() }
     }
-    val rawJsUrl = (ytcfgJsUrlRegex.find(html) ?: ytcfgFallbackJsUrlRegex.find(html))
+    val rawJsUrl = (
+        findYtcfgMatch(html, "\"jsUrl\"", ytcfgJsUrlRegex)
+            ?: findYtcfgMatch(html, "/s/player/", ytcfgFallbackJsUrlRegex)
+        )
         ?.groupValues?.get(1)
         ?.let(::unescapeYtcfgString)
         ?.trim()
@@ -79,8 +98,10 @@ internal fun parseWebConfig(html: String): YtmWebConfig {
         rawJsUrl.startsWith("/") -> "${YtmClients.ORIGIN}$rawJsUrl"
         else -> "${YtmClients.ORIGIN}/$rawJsUrl"
     }
-    val loggedIn = ytcfgLoggedInRegex.find(html)?.groupValues?.get(1)?.toBooleanStrictOrNull()
-    val isSubscriber = ytcfgIsSubscriberRegex.find(html)?.groupValues?.get(1)?.toBooleanStrictOrNull()
+    val loggedIn = findYtcfgMatch(html, "\"LOGGED_IN\"", ytcfgLoggedInRegex)
+        ?.groupValues?.get(1)?.toBooleanStrictOrNull()
+    val isSubscriber = findYtcfgMatch(html, "\"IS_SUBSCRIBER\"", ytcfgIsSubscriberRegex)
+        ?.groupValues?.get(1)?.toBooleanStrictOrNull()
     return YtmWebConfig(
         clientVersion = version,
         visitorData = visitor,
@@ -463,23 +484,21 @@ internal class InnerTubeClient(
      * 1 MiB boundary. [postWithStatus] adopts the minted token automatically while
      * [visitorData] is blank. The HTML bootstrap stays as a fallback.
      */
+    private fun anonymousPlayerBody(): JsonObject = buildJsonObject {
+        putJsonObject("context") {
+            putJsonObject("client") {
+                put("clientName", YtmClients.WEB_REMIX.clientName)
+                put("clientVersion", webClientVersion)
+                put("hl", hl)
+            }
+        }
+    }
+
     internal suspend fun rotateVisitorData(): String? {
         val previousVisitor = visitorData
         visitorData = null
         val minted: String? = try {
-            val root = post(
-                "player",
-                buildJsonObject {
-                    putJsonObject("context") {
-                        putJsonObject("client") {
-                            put("clientName", YtmClients.WEB_REMIX.clientName)
-                            put("clientVersion", webClientVersion)
-                            put("hl", hl)
-                        }
-                    }
-                },
-                anonymous = true,
-            )
+            val root = post("player", anonymousPlayerBody(), anonymous = true)
             root.obj("responseContext")?.str("visitorData")?.takeIf { it.isNotBlank() }
         } catch (e: CancellationException) {
             throw e
@@ -552,13 +571,13 @@ internal class InnerTubeClient(
      * [continuation] rides the query as `ctoken=&continuation=&type=next`; [anonymous] drops
      * all cookie/auth context so searches/suggestions never land in the account's YouTube history
      */
-    internal suspend fun postWithStatus(
+    internal suspend fun postWithStatusRaw(
         endpoint: String,
         body: JsonObject,
         profile: YtmClientProfile? = null,
         continuation: String? = null,
         anonymous: Boolean = false,
-    ): Pair<Int, JsonObject> {
+    ): Pair<Int, YtmRawJson> {
         val resolvedProfile = resolveProfile(profile)
         val origin = resolvedProfile.baseUrl
         val url = buildString {
@@ -619,7 +638,36 @@ internal class InnerTubeClient(
                 visitorDataObserver?.invoke(it)
             }
         }
-        return response.status.value to root
+        return response.status.value to YtmRawJson(responseText, root)
+    }
+
+    internal suspend fun postWithStatus(
+        endpoint: String,
+        body: JsonObject,
+        profile: YtmClientProfile? = null,
+        continuation: String? = null,
+        anonymous: Boolean = false,
+    ): Pair<Int, JsonObject> {
+        val result = postWithStatusRaw(endpoint, body, profile, continuation, anonymous)
+        return result.first to result.second.root
+    }
+
+    /**
+     * [postWithStatusRaw] for data endpoints, turning a non-2xx into an error while preserving the
+     * raw response text for zero-re-encode disk caching.
+     */
+    internal suspend fun postRaw(
+        endpoint: String,
+        body: JsonObject,
+        profile: YtmClientProfile? = null,
+        continuation: String? = null,
+        anonymous: Boolean = false,
+    ): YtmRawJson {
+        val result = postWithStatusRaw(endpoint, body, profile, continuation, anonymous)
+        val status = result.first
+        val raw = result.second
+        if (status !in 200..299) throw httpFailure(status, raw.root, endpoint)
+        return raw
     }
 
     /**
@@ -634,13 +682,7 @@ internal class InnerTubeClient(
         profile: YtmClientProfile? = null,
         continuation: String? = null,
         anonymous: Boolean = false,
-    ): JsonObject {
-        val result = postWithStatus(endpoint, body, profile, continuation, anonymous)
-        val status = result.first
-        val root = result.second
-        if (status !in 200..299) throw httpFailure(status, root, endpoint)
-        return root
-    }
+    ): JsonObject = postRaw(endpoint, body, profile, continuation, anonymous).root
 
     /** Maps an InnerTube HTTP failure to a user-facing error, keeping YouTube's own message. */
     private fun httpFailure(status: Int, root: JsonObject, endpoint: String): Exception {
@@ -664,12 +706,12 @@ internal class InnerTubeClient(
         }
     }
 
-    suspend fun browse(
+    internal suspend fun browseRaw(
         browseId: String? = null,
         params: String? = null,
         continuation: String? = null,
         profile: YtmClientProfile? = null,
-    ): JsonObject {
+    ): YtmRawJson {
         bootstrapWebConfig(force = false)
         val body = buildJsonObject {
             put("context", buildContext(profile ?: YtmClients.WEB_REMIX))
@@ -677,8 +719,15 @@ internal class InnerTubeClient(
             if (!params.isNullOrBlank()) put("params", params)
             if (!continuation.isNullOrBlank()) put("continuation", continuation)
         }
-        return post("browse", body, profile = profile, continuation = continuation)
+        return postRaw("browse", body, profile = profile, continuation = continuation)
     }
+
+    suspend fun browse(
+        browseId: String? = null,
+        params: String? = null,
+        continuation: String? = null,
+        profile: YtmClientProfile? = null,
+    ): JsonObject = browseRaw(browseId, params, continuation, profile).root
 
     suspend fun accountMenu(): JsonObject {
         bootstrapWebConfig(force = false)
@@ -690,12 +739,12 @@ internal class InnerTubeClient(
         return post("account/account_menu", body)
     }
 
-    suspend fun search(
+    internal suspend fun searchRaw(
         query: String? = null,
         params: String? = null,
         continuation: String? = null,
         anonymous: Boolean = false,
-    ): JsonObject {
+    ): YtmRawJson {
         if (!anonymous) bootstrapWebConfig(force = false)
         val body = buildJsonObject {
             put("context", buildContext(YtmClients.WEB_REMIX, anonymous = anonymous))
@@ -703,8 +752,15 @@ internal class InnerTubeClient(
             if (!params.isNullOrBlank()) put("params", params)
             if (!continuation.isNullOrBlank()) put("continuation", continuation)
         }
-        return post("search", body, continuation = continuation, anonymous = anonymous)
+        return postRaw("search", body, continuation = continuation, anonymous = anonymous)
     }
+
+    suspend fun search(
+        query: String? = null,
+        params: String? = null,
+        continuation: String? = null,
+        anonymous: Boolean = false,
+    ): JsonObject = searchRaw(query, params, continuation, anonymous).root
 
     suspend fun searchSuggestions(input: String, anonymous: Boolean = false): JsonObject {
         if (!anonymous) bootstrapWebConfig(force = false)
@@ -715,12 +771,12 @@ internal class InnerTubeClient(
         return post("music/get_search_suggestions", body, anonymous = anonymous)
     }
 
-    suspend fun next(
+    internal suspend fun nextRaw(
         videoId: String? = null,
         playlistId: String? = null,
         params: String? = null,
         continuation: String? = null,
-    ): JsonObject {
+    ): YtmRawJson {
         bootstrapWebConfig(force = false)
         val body = buildJsonObject {
             put("context", buildContext(YtmClients.WEB_REMIX))
@@ -732,8 +788,15 @@ internal class InnerTubeClient(
             put("enablePersistentPlaylistPanel", true)
             put("tunerSettingValue", "AUTOMIX_SETTING_NORMAL")
         }
-        return post("next", body, continuation = continuation)
+        return postRaw("next", body, continuation = continuation)
     }
+
+    suspend fun next(
+        videoId: String? = null,
+        playlistId: String? = null,
+        params: String? = null,
+        continuation: String? = null,
+    ): JsonObject = nextRaw(videoId, playlistId, params, continuation).root
 
     suspend fun player(
         videoId: String,
@@ -963,13 +1026,15 @@ internal class InnerTubeClient(
     }
 
     /** GET one timedtext caption body as json3 (word-level timing for ASR); null on failure. */
-    internal suspend fun fetchCaptionBody(baseUrl: String): JsonObject? = runCatching {
+    internal suspend fun fetchCaptionBodyRaw(baseUrl: String): YtmRawJson? = runCatching {
         http.get("$baseUrl&fmt=json3") {
             header("User-Agent", YtmClients.WEB_REMIX.userAgent)
             header("Origin", YtmClients.ORIGIN)
             header("Referer", YtmClients.REFERER)
         }.bodyAsText()
-    }.map { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }.getOrNull()
+    }.map { raw ->
+        runCatching { YtmRawJson(raw, json.parseToJsonElement(raw).jsonObject) }.getOrNull()
+    }.getOrNull()
 
     /** Best-effort plain GET (reads an HLS master manifest); null on any failure. */
     private suspend fun fetchText(url: String, userAgent: String): String? = runCatching {

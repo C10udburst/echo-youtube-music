@@ -41,6 +41,12 @@ internal class YtmResponseCache(private val storage: EchoStorage) {
     }
 }
 
+/** Parsed JSON object paired with its raw HTTP response text so caching avoids re-serialization. */
+internal data class YtmRawJson(
+    val raw: String,
+    val root: JsonObject,
+)
+
 /** Fetch [fetch] only when [cacheKey] has no fresh entry; parse failures refetch. */
 internal suspend fun cachedJsonObject(
     cache: YtmResponseCache,
@@ -82,6 +88,51 @@ internal suspend fun cachedJsonObjectIf(
         }
     }
     return fresh
+}
+
+/**
+ * Like [cachedJsonObject], but accepts a [YtmRawJson] so the raw HTTP response string is written
+ * directly to disk cache without re-encoding a parsed [JsonObject] tree inside Wasm.
+ */
+internal suspend fun cachedRawJsonObject(
+    cache: YtmResponseCache,
+    json: Json,
+    cacheKey: String,
+    ttlMillis: Long,
+    authState: Boolean,
+    fetch: suspend () -> YtmRawJson,
+): JsonObject = cachedRawJsonObjectIf(cache, json, cacheKey, ttlMillis, authState, { true }, fetch)
+
+/**
+ * Conditional variant of [cachedRawJsonObject] that writes [YtmRawJson.raw] only when
+ * [worthCaching] accepts [YtmRawJson.root].
+ */
+internal suspend fun cachedRawJsonObjectIf(
+    cache: YtmResponseCache,
+    json: Json,
+    cacheKey: String,
+    ttlMillis: Long,
+    authState: Boolean,
+    worthCaching: (JsonObject) -> Boolean,
+    fetch: suspend () -> YtmRawJson,
+): JsonObject {
+    val key = "r_${Sha1.hex("$cacheKey|$authState")}"
+    val cached = cache.get(key, ttlMillis)
+    if (cached != null) {
+        runCatching { json.parseToJsonElement(cached).jsonObject }.getOrNull()
+            ?.let { return it }
+    }
+    val fresh = fetch()
+    if (worthCaching(fresh.root) && fresh.raw.isNotEmpty()) {
+        try {
+            cache.put(key, fresh.raw)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort cache write.
+        }
+    }
+    return fresh.root
 }
 
 /**

@@ -27,7 +27,10 @@ internal fun extractBestThumbnail(
     cookie: String? = null,
 ): ImageSource.Url? {
     if (container == null) return null
+    val isCroppedSquare = container.obj("croppedSquareThumbnailRenderer") != null ||
+        container.obj("thumbnail")?.obj("croppedSquareThumbnailRenderer") != null
     val thumbs = container.arr("thumbnails")
+        ?: container.arr("sources")
         ?: container.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")
         ?: container.obj("croppedSquareThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")
         ?: container.obj("thumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")
@@ -35,6 +38,12 @@ internal fun extractBestThumbnail(
         ?: container.obj("foregroundThumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")
         ?: container.obj("thumbnailRenderer")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")
         ?: container.obj("thumbnail")?.arr("thumbnails")
+        ?: container.obj("thumbnailViewModel")?.obj("image")?.arr("sources")
+        ?: container.obj("collectionThumbnailViewModel")?.obj("primaryThumbnail")
+            ?.obj("thumbnailViewModel")?.obj("image")?.arr("sources")
+        ?: container.obj("decoratedAvatarViewModel")?.obj("avatar")
+            ?.obj("avatarViewModel")?.obj("image")?.arr("sources")
+        ?: container.obj("image")?.arr("sources")
         ?: return null
     val best = thumbs.mapNotNull { it.asObj() }
         .maxByOrNull { (it.int("width") ?: 0) * (it.int("height") ?: 0) }
@@ -46,7 +55,7 @@ internal fun extractBestThumbnail(
     } else {
         emptyMap()
     }
-    return url.toImageSource(headers = headers)
+    return url.toImageSource(headers = headers, crop = isCroppedSquare)
 }
 
 // Only accept real m:ss / h:mm:ss shapes so stray numbers (years,
